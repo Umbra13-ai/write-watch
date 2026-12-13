@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <Authors>Umbra</Authors>
+    <Copyright>Copyright (c) 2026 Umbra (Umbra13-ai)</Copyright>
+  </PropertyGroup>
+
+  <!-- Release builds record source paths as /_/ so the published files carry no folder or user names from the build machine. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+</Project>

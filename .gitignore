@@ -1,0 +1,14 @@
+# Build outputs
+bin/
+obj/
+dist/
+*.user
+.vs/
+
+# Internal review documents: contain private names and paths; keep out of any source release
+CODE-REVIEW-*.md
+FIX-PLAN-*.md
+*.pdf
+
+# Python caches from the helper scripts
+__pycache__/

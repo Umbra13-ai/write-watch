@@ -1,0 +1,74 @@
+#!/bin/sh
+# Write Watch pre-commit checks. Turn on with: git config core.hooksPath .githooks
+# Each check reports passed, failed or not run. Any failure stops the commit.
+# A running copy of Write Watch built from this repo locks its output; close it before committing.
+
+cd "$(git rev-parse --show-toplevel)" || exit 1
+# A reader that stops early (| head) must not end the hook before it reports a failure.
+trap '' PIPE
+fail=0
+
+report() { printf '  %-24s %s\n' "$1" "$2"; }
+now() { date +%s; }
+
+echo "Write Watch pre-commit checks:"
+
+# 1. Internal documents and secrets files never go in the repository.
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+bad=$(printf '%s\n' "$staged" | grep -E '(^|/)(SPEC-[^/]*\.md|CODE-REVIEW-[^/]*\.md|FIX-PLAN-[^/]*\.md|[^/]*\.pdf|\.env|[^/]*token[^/]*\.json)$')
+if [ -n "$bad" ]; then
+  report "internal files" "FAILED: $(printf '%s' "$bad" | tr '\n' ' ')"
+  fail=1
+else
+  report "internal files" "passed"
+fi
+
+# 2. Private words (names, paths) listed in a file outside the repository.
+#    Set once per clone: git config writewatch.privateWordsFile <path to a file with one word per line>
+words=$(git config --get writewatch.privateWordsFile)
+if [ -z "$words" ] || [ ! -f "$words" ]; then
+  report "private words" "not run (writewatch.privateWordsFile not set)"
+else
+  hits=$(git diff --cached -U0 --diff-filter=ACMR | grep '^+' | grep -v '^+++' | grep -i -w -F -f "$words" | head -5)
+  if [ -n "$hits" ]; then
+    report "private words" "FAILED: staged lines contain listed words:"
+    printf '%s\n' "$hits" | cut -c1-160 | sed 's/^/      /'
+    fail=1
+  else
+    report "private words" "passed"
+  fi
+fi
+
+# 3. Build.
+t=$(now)
+if out=$(dotnet build src/WriteWatch.sln -c Debug --nologo -v q 2>&1); then
+  report "build" "passed ($(( $(now) - t ))s)"
+  built=1
+else
+  report "build" "FAILED ($(( $(now) - t ))s)"
+  printf '%s\n' "$out" | grep -E ' error ' | sort -u | head -10 | sed 's/^/      /'
+  fail=1
+  built=0
+fi
+
+# 4. All tests.
+if [ "$built" = 1 ]; then
+  t=$(now)
+  if out=$(dotnet test src/WriteWatch.Tests --no-build --nologo 2>&1); then
+    report "tests" "passed ($(printf '%s\n' "$out" | grep -o 'Passed: *[0-9]*' | tail -1 | tr -s ' '), $(( $(now) - t ))s)"
+  else
+    report "tests" "FAILED ($(( $(now) - t ))s)"
+    printf '%s\n' "$out" | grep -E '\[FAIL\]|Failed!' | head -10 | sed 's/^/      /'
+    fail=1
+  fi
+else
+  report "tests" "not run (build failed)"
+fi
+
+report "dotnet format" "not run (the project does not use it; see PROJECT_STANDARDS.md)"
+
+if [ "$fail" != 0 ]; then
+  echo "Commit stopped. Fix the failures above."
+  exit 1
+fi
+exit 0

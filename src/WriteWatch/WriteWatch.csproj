@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <StartupObject>WriteWatch.Program</StartupObject>
+    <ApplicationIcon>Assets\writewatch.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AssemblyName>WriteWatch</AssemblyName>
+    <RootNamespace>WriteWatch</RootNamespace>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>$(Version).0</AssemblyVersion>
+    <FileVersion>$(Version).0</FileVersion>
+    <Product>Write Watch</Product>
+    <Company>Write Watch</Company>
+    <Description>Write Watch: alerts when an app writes too much to your SSD.</Description>
+    <Copyright>Copyright (c) 2026 Umbra (Umbra13-ai)</Copyright>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <!-- The sensor runs this exe as SYSTEM. Nothing may be loaded from a user-writable place: no native libraries
+         extracted to %TEMP% (any native files are installed next to the exe in Program Files instead), and no
+         startup hooks from environment variables. -->
+    <StartupHookSupport>false</StartupHookSupport>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\WriteWatch.Core\WriteWatch.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\writewatch.ico" LogicalName="writewatch.ico" />
+    <!-- The in-app Help shows the guide itself, so the two can't drift apart. -->
+    <EmbeddedResource Include="..\..\docs\GUIDE.md" LogicalName="GUIDE.md" />
+    <None Remove="Assets\make_icon.py" />
+  </ItemGroup>
+
+  <!-- TraceEvent copies helper DLLs (KernelTraceControl, msdia, relogger interop) next to the build. Write Watch's
+       real-time session doesn't use them, so they are not shipped: the installer copies only the files listed in it. -->
+
+  <ItemGroup>
+    <None Include="..\..\LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <None Update="THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+</Project>

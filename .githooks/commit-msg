@@ -1,0 +1,8 @@
+#!/bin/sh
+# Write Watch commit message check: no AI co-author or "Generated with" lines.
+if grep -q -i -E '^(Co-Authored-By: .*(Claude|anthropic)|.*Generated with \[?Claude)' "$1"; then
+  echo "  commit message           FAILED: remove the AI co-author or 'Generated with' line"
+  exit 1
+fi
+echo "  commit message           passed"
+exit 0
