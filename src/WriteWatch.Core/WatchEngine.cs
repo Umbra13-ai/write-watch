@@ -275,10 +275,16 @@ public sealed class WatchEngine : IDisposable, IAlertContext
         foreach (var w in m.Batch.Writes)
         {
             string app = _grouper.AppFor(w.Exe);
-            _store.AddApp(w.Minute, app, w.Disk, w.Bytes);
+            _store.AddApp(w.Minute, app, w.Disk, w.Bytes, w.WriteOps);
             _catalog.Seen(app, w.Exe, now);
         }
         foreach (var f in m.Batch.Folders) _store.AddFolder(minute, _grouper.AppFor(f.Exe), f.Folder, f.Bytes);
+        if (m.Batch.Extensions is { } exts)
+            foreach (var x in exts) _store.AddExtension(minute, _grouper.AppFor(x.Exe), x.Key, x.Bytes);
+        if (m.Batch.Volumes is { } vols)
+            foreach (var v in vols) _store.AddVolume(minute, _grouper.AppFor(v.Exe), v.Key, v.Bytes);
+        if (m.Batch.Parents is { } parents)
+            foreach (var p in parents) _store.AddParent(minute, _grouper.AppFor(p.Exe), _grouper.AppFor(p.Key), p.Bytes);
     }
 
     private void Deliver(List<WriteAlert> alerts)
@@ -430,16 +436,144 @@ public sealed class WatchEngine : IDisposable, IAlertContext
     public long NowMinute => MinuteClock.ToMinute(_o.UtcNow());
     public TimeZoneInfo Zone => _o.Zone;
 
-    public Dictionary<string, AlertRules.AppTotal> AppTotals(long from, long to) { lock (_sync) return _store.AppTotals(from, to); }
+    public Dictionary<string, AlertRules.AppTotal> AppTotals(long from, long to)
+    {
+        lock (_sync) return MergeLegacyAppTotals(_store.AppTotals(from, to));
+    }
+
+    public Dictionary<string, long> AppWriteOpsTotals(long from, long to)
+    {
+        lock (_sync)
+        {
+            var raw = _store.AppWriteOpsTotals(from, to);
+            var merged = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (app, ops) in raw)
+            {
+                string key = CanonicalizeLegacyApp(app, null);
+                merged[key] = merged.GetValueOrDefault(key) + ops;
+            }
+            return merged;
+        }
+    }
+
+    public Dictionary<string, double> AppSevenDayDailyAverage(long nowMinute)
+    {
+        lock (_sync)
+        {
+            var raw = _store.AppSevenDayDailyAverage(nowMinute);
+            var merged = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (app, avg) in raw)
+            {
+                string key = CanonicalizeLegacyApp(app, null);
+                merged[key] = merged.GetValueOrDefault(key) + avg;
+            }
+            return merged;
+        }
+    }
+
     public Dictionary<int, long> DriveTotals(long from, long to) { lock (_sync) return _store.DriveTotals(from, to); }
-    public long[] MinuteSeries(UsageStore.SeriesFilter f, long last, int count) { lock (_sync) return _store.MinuteSeries(f, last, count); }
-    public long[] HourSeries(UsageStore.SeriesFilter f, long firstHour, int count) { lock (_sync) return _store.HourSeries(f, firstHour, count); }
-    public long[] DaySeries(UsageStore.SeriesFilter f, DateOnly first, int count) { lock (_sync) return _store.DaySeries(f, first, count); }
+
+    public long[] MinuteSeries(UsageStore.SeriesFilter f, long last, int count)
+    {
+        lock (_sync)
+        {
+            var main = _store.MinuteSeries(f, last, count);
+            if (LegacyStemFor(f) is { } stem)
+            {
+                var extra = _store.MinuteSeries(UsageStore.SeriesFilter.ForApp(stem), last, count);
+                for (int i = 0; i < main.Length; i++) main[i] += extra[i];
+            }
+            return main;
+        }
+    }
+
+    public long[] HourSeries(UsageStore.SeriesFilter f, long firstHour, int count)
+    {
+        lock (_sync)
+        {
+            var main = _store.HourSeries(f, firstHour, count);
+            if (LegacyStemFor(f) is { } stem)
+            {
+                var extra = _store.HourSeries(UsageStore.SeriesFilter.ForApp(stem), firstHour, count);
+                for (int i = 0; i < main.Length; i++) main[i] += extra[i];
+            }
+            return main;
+        }
+    }
+
+    public long[] DaySeries(UsageStore.SeriesFilter f, DateOnly first, int count)
+    {
+        lock (_sync)
+        {
+            var main = _store.DaySeries(f, first, count);
+            if (LegacyStemFor(f) is { } stem)
+            {
+                var extra = _store.DaySeries(UsageStore.SeriesFilter.ForApp(stem), first, count);
+                for (int i = 0; i < main.Length; i++) main[i] += extra[i];
+            }
+            return main;
+        }
+    }
+
+    /// <summary>
+    /// Earlier versions recorded ETW app names without ".exe" (e.g. "postgres"). When the canonical ".exe" entry
+    /// is known (in apps.json or the current totals), merge the legacy name into it so history and Program paths stay unified.
+    /// </summary>
+    private Dictionary<string, AlertRules.AppTotal> MergeLegacyAppTotals(Dictionary<string, AlertRules.AppTotal> raw)
+    {
+        var merged = new Dictionary<string, AlertRules.AppTotal>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (app, t) in raw)
+        {
+            string key = CanonicalizeLegacyApp(app, raw);
+            if (!merged.TryGetValue(key, out var existing))
+            {
+                merged[key] = new AlertRules.AppTotal(t.Bytes, new Dictionary<int, long>(t.PerDisk));
+            }
+            else
+            {
+                var perDisk = new Dictionary<int, long>(existing.PerDisk);
+                foreach (var (d, b) in t.PerDisk) perDisk[d] = perDisk.GetValueOrDefault(d) + b;
+                merged[key] = new AlertRules.AppTotal(existing.Bytes + t.Bytes, perDisk);
+            }
+        }
+        return merged;
+    }
+
+    private string CanonicalizeLegacyApp(string app, Dictionary<string, AlertRules.AppTotal>? currentTotals)
+    {
+        if (app.Contains('.') || IsBuiltInPseudoApp(app) || IsConfiguredGroup(app)) return app;
+        string withExe = app + ".exe";
+        if (_catalog.Get(withExe) is not null || (currentTotals is not null && currentTotals.ContainsKey(withExe)))
+            return withExe;
+        return app;
+    }
+
+    private string? LegacyStemFor(UsageStore.SeriesFilter f)
+    {
+        if (f.Disk is not null || f.App is null || !f.App.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return null;
+        string stem = f.App[..^4];
+        if (stem.Length == 0 || IsBuiltInPseudoApp(stem) || IsConfiguredGroup(stem)) return null;
+        return stem;
+    }
+
+    private bool IsConfiguredGroup(string name) =>
+        _settings.AppGroups.Any(g => string.Equals(g.Name.Trim(), name, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsBuiltInPseudoApp(string app) =>
+        string.Equals(app, "system", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(app, "registry", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(app, AppGrouper.UnknownApp, StringComparison.OrdinalIgnoreCase)
+        || app.StartsWith("process ", StringComparison.OrdinalIgnoreCase);
     public List<DiskInfo> Disks { get { lock (_sync) return _disks.ToList(); } }
     public List<(DriveHealth Health, DiskInfo? Disk)> Health { get { lock (_sync) return _health.Values.ToList(); } }
     public List<HealthLog.Entry> HealthHistory() { lock (_sync) return _healthLog.ReadAll(); }
     public List<WriteAlert> Alerts { get { lock (_sync) return _recentAlerts.OrderByDescending(a => a.TimeUtc).ToList(); } }
     public AppInfo? AppInfo(string app) { lock (_sync) return _catalog.Get(app); }
+    public List<(string Folder, long Bytes)> TopFoldersFor(string app, int max = 10) { lock (_sync) return _store.TopFoldersFor(app, max); }
+    public List<(string Folder, long Bytes, string TopApp)> TopFoldersAll(int max = 100) { lock (_sync) return _store.TopFoldersAll(max); }
+    public List<(string Extension, long Bytes)> TopExtensionsFor(string app, int max = 8) { lock (_sync) return _store.TopExtensionsFor(app, max); }
+    public List<(string Volume, long Bytes)> VolumesFor(string app) { lock (_sync) return _store.VolumesFor(app); }
+    public List<(string Parent, long Bytes)> ParentsFor(string app, int max = 5) { lock (_sync) return _store.ParentsFor(app, max); }
 
     // ---- IAlertContext (called with the lock held) -----------------------------------------------------------
 

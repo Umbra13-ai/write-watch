@@ -9,8 +9,9 @@ namespace WriteWatch.Core.Sensor;
 /// <summary>A request to the sensor: "hello" (is it running), "drain" (the writes counted since the last drain) or "health" (SSD health logs).</summary>
 public sealed record SensorRequest(string Command);
 
-public sealed record SensorWriteRow(long Minute, string Exe, int Disk, long Bytes);
+public sealed record SensorWriteRow(long Minute, string Exe, int Disk, long Bytes, long WriteOps = 0);
 public sealed record SensorFolderRow(string Exe, string Folder, long Bytes);
+public sealed record SensorKeyedRow(string Exe, string Key, long Bytes);
 
 /// <summary>The sensor's answer. <see cref="Error"/> is set when the sensor is running but its measurement isn't.</summary>
 public sealed record SensorReply
@@ -21,6 +22,9 @@ public sealed record SensorReply
     public long EventsLost { get; init; }
     public List<SensorWriteRow> Writes { get; init; } = new();
     public List<SensorFolderRow> Folders { get; init; } = new();
+    public List<SensorKeyedRow> Extensions { get; init; } = new();
+    public List<SensorKeyedRow> Volumes { get; init; } = new();
+    public List<SensorKeyedRow> Parents { get; init; } = new();
     public List<DriveHealth> Health { get; init; } = new();
     public List<string> HealthErrors { get; init; } = new();
 }

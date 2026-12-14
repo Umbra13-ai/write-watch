@@ -69,7 +69,12 @@ public sealed class AppCatalog
         }
     }
 
-    public AppInfo? Get(string app) => _apps.TryGetValue(app, out var a) ? a : null;
+    public AppInfo? Get(string app)
+    {
+        if (_apps.TryGetValue(app, out var a) && a.Paths.Count > 0) return a;
+        if (!app.Contains('.') && _apps.TryGetValue(app + ".exe", out var exeInfo) && exeInfo.Paths.Count > 0) return exeInfo;
+        return a;
+    }
     public IReadOnlyList<string> PathsFor(string app) => Get(app)?.Paths ?? (IReadOnlyList<string>)Array.Empty<string>();
     public IEnumerable<AppInfo> All => _apps.Values;
 

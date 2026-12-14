@@ -13,13 +13,21 @@ public enum MeasurementMode
 
 /// <summary>Bytes one program wrote in one UTC minute, to one disk (-1 when the disk isn't known).</summary>
 /// <param name="Exe">The program's full path when known, else its file name.</param>
-public readonly record struct WriteSample(long Minute, string Exe, int Disk, long Bytes);
+public readonly record struct WriteSample(long Minute, string Exe, int Disk, long Bytes, long WriteOps = 0);
 
 /// <summary>Bytes one program wrote into one folder (exact measurement only).</summary>
 public readonly record struct FolderSample(string Exe, string Folder, long Bytes);
 
+/// <summary>Bytes one program wrote to one file extension, drive volume or under one parent program (exact measurement).</summary>
+public readonly record struct KeyedByteSample(string Exe, string Key, long Bytes);
+
 /// <summary>What a source measured since it was last asked.</summary>
-public sealed record SourceBatch(IReadOnlyList<WriteSample> Writes, IReadOnlyList<FolderSample> Folders)
+public sealed record SourceBatch(
+    IReadOnlyList<WriteSample> Writes,
+    IReadOnlyList<FolderSample> Folders,
+    IReadOnlyList<KeyedByteSample>? Extensions = null,
+    IReadOnlyList<KeyedByteSample>? Volumes = null,
+    IReadOnlyList<KeyedByteSample>? Parents = null)
 {
     public static readonly SourceBatch Empty = new(Array.Empty<WriteSample>(), Array.Empty<FolderSample>());
 }

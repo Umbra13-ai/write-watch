@@ -80,6 +80,63 @@ public class NvmeAndDescriptorTests
     }
 
     [Fact]
+    public void HealthLog_ReadsExtendedNvmeFields_AndProjections()
+    {
+        var log = new byte[512];
+        log[0] = 0x05; // spare below threshold + reliability degraded
+        BinaryPrimitives.WriteUInt16LittleEndian(log.AsSpan(1), 315); // 42 C
+        log[3] = 95;  // available spare
+        log[4] = 10;  // available spare threshold
+        log[5] = 4;   // percentage used
+        BinaryPrimitives.WriteUInt128LittleEndian(log.AsSpan(32), 20_000_000);
+        BinaryPrimitives.WriteUInt128LittleEndian(log.AsSpan(48), 10_000_000);
+        BinaryPrimitives.WriteUInt128LittleEndian(log.AsSpan(64), 123_456);     // host read commands
+        BinaryPrimitives.WriteUInt128LittleEndian(log.AsSpan(80), 654_321);     // host write commands
+        BinaryPrimitives.WriteUInt128LittleEndian(log.AsSpan(128), 1000);       // power-on hours
+        BinaryPrimitives.WriteUInt128LittleEndian(log.AsSpan(144), 3);          // unsafe shutdowns
+        BinaryPrimitives.WriteUInt128LittleEndian(log.AsSpan(160), 1);          // media errors
+
+        var h = NvmeHealthLog.Parse(0, T, log);
+        Assert.Equal(42, h.TemperatureCelsius);
+        Assert.Equal(0x05, h.CriticalWarning);
+        Assert.Equal(10, h.AvailableSpareThresholdPercent);
+        Assert.Equal(123_456, h.HostReadCommands);
+        Assert.Equal(654_321, h.HostWriteCommands);
+        Assert.Equal(3, h.UnsafeShutdowns);
+        Assert.Equal(1, h.MediaErrors);
+        Assert.Equal("available spare below threshold, media reliability degraded", NvmeHealthLog.DescribeCriticalWarning(h.CriticalWarning));
+        Assert.Equal("None", NvmeHealthLog.DescribeCriticalWarning(0));
+
+        // 200 GB/day => 73.05 TB/year; at 10% used on 600 TBW rated (60 TB written, 540 TB left):
+        Assert.InRange(NvmeHealthLog.ProjectedYearlyBytes(200L * Units.GB), 73L * Units.TB, 73_200L * Units.GB);
+        var h10 = h with { PercentUsed = 10, DataUnitsWrittenBytes = 60L * Units.TB };
+        double? years = NvmeHealthLog.EstimatedYearsRemaining(h10, 200L * Units.GB);
+        Assert.NotNull(years);
+        Assert.InRange(years!.Value, 7.0, 7.6); // 540 TB remaining / 73.05 TB/yr = 7.39 yr
+    }
+
+    [Fact]
+    public void HealthTsv_ReadsLegacyNineColumnLines_AndNewSixteenColumnLines()
+    {
+        string legacy = "2026-12-10T12:00:00Z\t0\tSN1\tExample SSD\t512000000\t256000000\t3\t800\t100";
+        Assert.True(HealthLog.TryParse(legacy, out var oldEntry));
+        Assert.NotNull(oldEntry);
+        Assert.Equal(512_000_000, oldEntry!.Health.DataUnitsWrittenBytes);
+        Assert.Equal(3, oldEntry.Health.PercentUsed);
+        Assert.Null(oldEntry.Health.TemperatureCelsius);
+        Assert.Equal(0, oldEntry.Health.MediaErrors);
+
+        var full = new HealthLog.Entry(
+            new DriveHealth(0, T, 512_000_000, 256_000_000, 3, 800, 100,
+                TemperatureCelsius: 39, CriticalWarning: 0, AvailableSpareThresholdPercent: 10,
+                HostWriteCommands: 5000, HostReadCommands: 2000, UnsafeShutdowns: 2, MediaErrors: 0),
+            "SN1", "Example SSD");
+        string line = HealthLog.ToLine(full);
+        Assert.True(HealthLog.TryParse(line, out var parsed));
+        Assert.Equal(full, parsed);
+    }
+
+    [Fact]
     public void Units_FormatDecimalSizes()
     {
         Assert.Equal("0 B", Units.FormatBytes(0));

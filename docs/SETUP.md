@@ -55,4 +55,4 @@ To have each alert also dropped as a Markdown note into a folder another tool wa
 
 ## Privacy
 
-Write Watch never uses the network. Everything it records stays in `%LOCALAPPDATA%\WriteWatch` on this PC: per-program write amounts, program paths, the busiest folder names (exact measurement), drive models and serial numbers, the SSDs' health counters, and alert history.
+Write Watch never uses the network. Everything it records stays in `%LOCALAPPDATA%\WriteWatch` on this PC: per-program write amounts, program paths, drive models and serial numbers, the SSDs' health counters, and alert history. In exact mode, recent folder names, file extensions, drive letters, and spawning parent process names are kept in memory for up to 24 hours.

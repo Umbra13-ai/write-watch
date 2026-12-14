@@ -116,6 +116,48 @@ internal static class Native
     [DllImport("kernel32.dll")]
     public static extern IntPtr LocalFree(IntPtr mem);
 
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern uint QueryDosDeviceW(string? deviceName, StringBuilder targetPath, uint maxChars);
+
+    /// <summary>Maps NT device prefixes (e.g. "\Device\HarddiskVolume3") to DOS drive letters ("C:").</summary>
+    public static Dictionary<string, string> ReadDeviceToDriveMap()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var sb = new StringBuilder(1024);
+        for (char c = 'A'; c <= 'Z'; c++)
+        {
+            string drive = $"{c}:";
+            sb.Clear();
+            uint n = QueryDosDeviceW(drive, sb, (uint)sb.Capacity);
+            if (n == 0) continue;
+            string raw = sb.ToString();
+            int nul = raw.IndexOf('\0');
+            string target = nul >= 0 ? raw[..nul] : raw;
+            if (target.StartsWith(@"\Device\", StringComparison.OrdinalIgnoreCase))
+                map[target.TrimEnd('\\')] = drive;
+        }
+        return map;
+    }
+
+    /// <summary>Lists currently running processes with their full DOS image path when readable and parent PID.</summary>
+    public static List<(int Pid, int ParentPid, string Exe)> SnapshotRunningProcesses()
+    {
+        var result = new List<(int, int, string)>();
+        using var snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap.IsInvalid) return result;
+        var entry = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32W>() };
+        if (!Process32FirstW(snap, ref entry)) return result;
+        do
+        {
+            int pid = (int)entry.th32ProcessID;
+            if (pid <= 4) continue;
+            string exe = TryGetImagePath(pid) ?? entry.szExeFile;
+            if (!string.IsNullOrWhiteSpace(exe))
+                result.Add((pid, (int)entry.th32ParentProcessID, exe));
+        } while (Process32NextW(snap, ref entry));
+        return result;
+    }
+
     /// <summary>The full image path of a process, or null when Windows won't say (access denied, process gone).</summary>
     public static string? TryGetImagePath(SafeProcessHandle process)
     {

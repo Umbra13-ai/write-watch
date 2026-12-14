@@ -61,8 +61,21 @@ internal static class Headless
             sb.AppendLine($"  {d.Label}: {d.Model} {d.BusType} {(d.IsSsd == true ? "SSD" : d.IsSsd == false ? "HDD" : "")}, " +
                           $"{Units.FormatBytes(run.GetValueOrDefault(d.Number))} written during this run");
         foreach (var (h, disk) in engine.Health)
-            sb.AppendLine($"  Disk {h.Disk} lifetime: {Units.FormatBytes(h.DataUnitsWrittenBytes)} written, {h.PercentUsed}% of rated life used, {h.PowerOnHours} power-on hours");
+        {
+            string temp = h.TemperatureCelsius is int tc ? $", {tc} C" : "";
+            string warn = h.CriticalWarning != 0 ? $", warning: {NvmeHealthLog.DescribeCriticalWarning(h.CriticalWarning)}" : "";
+            sb.AppendLine($"  Disk {h.Disk} lifetime: {Units.FormatBytes(h.DataUnitsWrittenBytes)} written, {Units.FormatBytes(h.DataUnitsReadBytes)} read, {h.PercentUsed}% of rated life used, {h.AvailableSparePercent}% spare{temp}, {h.PowerOnHours} power-on hours, {h.MediaErrors} media errors{warn}");
+        }
         sb.AppendLine();
+
+        var topFolders = engine.TopFoldersAll(10);
+        if (topFolders.Count > 0)
+        {
+            sb.AppendLine("Top written folders (last 24 hours):");
+            foreach (var (folder, bytes, topApp) in topFolders)
+                sb.AppendLine($"  {Units.FormatBytes(bytes),10}  {topApp,-18}  {folder}");
+            sb.AppendLine();
+        }
 
         sb.AppendLine(alerts.Count == 0 ? "Alerts: none." : $"Alerts ({alerts.Count}):");
         foreach (var a in alerts) sb.AppendLine($"  [{AlertNotes.RuleName(a.Kind)}] {a.Why}");

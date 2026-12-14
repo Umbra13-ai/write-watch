@@ -35,8 +35,11 @@ public sealed class SensorSource : IWriteSource
         if (reply.Error is not null) throw new SensorUnavailableException(reply.Error);
         EventsLost = reply.EventsLost;
         return new SourceBatch(
-            reply.Writes.Select(w => new WriteSample(w.Minute, w.Exe, w.Disk, w.Bytes)).ToList(),
-            reply.Folders.Select(f => new FolderSample(f.Exe, f.Folder, f.Bytes)).ToList());
+            reply.Writes.Select(w => new WriteSample(w.Minute, w.Exe, w.Disk, w.Bytes, w.WriteOps)).ToList(),
+            reply.Folders.Select(f => new FolderSample(f.Exe, f.Folder, f.Bytes)).ToList(),
+            reply.Extensions.Select(x => new KeyedByteSample(x.Exe, x.Key, x.Bytes)).ToList(),
+            reply.Volumes.Select(x => new KeyedByteSample(x.Exe, x.Key, x.Bytes)).ToList(),
+            reply.Parents.Select(x => new KeyedByteSample(x.Exe, x.Key, x.Bytes)).ToList());
     }
 
     /// <summary>The SSD health logs, read by the sensor (which has the rights to read them).</summary>

@@ -39,13 +39,14 @@ public sealed class EtwSensor : IDisposable
             KernelTraceEventParser.Keywords.Thread |       // which process each disk write's thread belongs to
             KernelTraceEventParser.Keywords.DiskIO |       // physical disk writes: what is counted
             KernelTraceEventParser.Keywords.DiskFileIO |   // file names for disk writes
+            KernelTraceEventParser.Keywords.FileIO |       // file name rundown & open mapping
             KernelTraceEventParser.Keywords.FileIOInit);   // file writes: who last wrote each file
 
         var k = _session.Source.Kernel;
-        k.ProcessStart += d => _attributor.OnProcessStart(d.ProcessID, ExeOf(d.ImageFileName, d.ProcessName));
-        k.ProcessDCStart += d => _attributor.OnProcessStart(d.ProcessID, ExeOf(d.ImageFileName, d.ProcessName));
+        k.ProcessStart += d => _attributor.OnProcessStart(d.ProcessID, ExeOf(d.ImageFileName, d.CommandLine, d.ProcessName), d.ParentID);
+        k.ProcessDCStart += d => _attributor.OnProcessStart(d.ProcessID, ExeOf(d.ImageFileName, d.CommandLine, d.ProcessName), d.ParentID);
         k.ProcessStop += d => _attributor.OnProcessStop(d.ProcessID, d.TimeStamp.ToUniversalTime());
-        k.FileIOWrite += d => _attributor.OnFileWrite(d.ProcessID, d.FileKey, d.TimeStamp.ToUniversalTime());
+        k.FileIOWrite += d => _attributor.OnFileWrite(d.ProcessID, d.FileKey, d.TimeStamp.ToUniversalTime(), d.FileName);
         k.DiskIOWrite += d => _attributor.OnDiskWrite(d.ProcessID, d.DiskNumber, d.FileKey, d.TransferSize, d.FileName, d.TimeStamp.ToUniversalTime());
 
         _thread = new Thread(() =>
@@ -56,8 +57,42 @@ public sealed class EtwSensor : IDisposable
         _thread.Start();
     }
 
-    private static string ExeOf(string imagePath, string name) =>
-        !string.IsNullOrWhiteSpace(imagePath) && Path.IsPathFullyQualified(imagePath) ? imagePath : name;
+    internal static string ExeOf(string? imagePath, string? commandLine, string? name)
+    {
+        if (!string.IsNullOrWhiteSpace(imagePath) && (IsDosOrNtPath(imagePath))) return imagePath;
+        if (ExtractExeFromCommandLine(commandLine) is { } fromCmd) return fromCmd;
+        if (!string.IsNullOrWhiteSpace(imagePath)) return imagePath;
+        return name ?? "";
+    }
+
+    internal static string? ExtractExeFromCommandLine(string? commandLine)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine)) return null;
+        string s = commandLine.TrimStart();
+        string token;
+        if (s.StartsWith('"'))
+        {
+            int end = s.IndexOf('"', 1);
+            if (end <= 1) return null;
+            token = s[1..end];
+        }
+        else
+        {
+            int exeIdx = s.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+            if (exeIdx > 0 && (exeIdx + 4 == s.Length || char.IsWhiteSpace(s[exeIdx + 4])))
+                token = s[..(exeIdx + 4)];
+            else
+            {
+                int sp = s.IndexOf(' ');
+                token = sp > 0 ? s[..sp] : s;
+            }
+        }
+        return IsDosOrNtPath(token) && token.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? token : null;
+    }
+
+    private static bool IsDosOrNtPath(string p) =>
+        (p.Length >= 3 && char.IsAsciiLetter(p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/'))
+        || p.StartsWith(@"\Device\", StringComparison.OrdinalIgnoreCase);
 
     public void Dispose()
     {
@@ -87,7 +122,10 @@ public static class SensorHost
             return 2;
         }
         var started = DateTime.UtcNow;
-        var attributor = new WriteAttributor(Native.TryGetImagePath, TimeSpan.FromMinutes(60), 500_000);
+        var pathMapper = new NtPathMapper(Native.ReadDeviceToDriveMap);
+        var attributor = new WriteAttributor(Native.TryGetImagePath, TimeSpan.FromMinutes(60), 500_000, pathMapper.ToDosPath);
+        foreach (var (pid, parentPid, exe) in Native.SnapshotRunningProcesses())
+            attributor.OnProcessStart(pid, exe, parentPid);
         // Owner SYSTEM; signed-in users may ask.
         using var server = SensorPipe.CreateServer(SensorPipe.Name, SensorPipe.SecurityDescriptor(SensorPipe.SystemSid, "IU"));
         using var sensor = new EtwSensor(attributor);
@@ -106,8 +144,11 @@ public static class SensorHost
                     {
                         StartedUtc = started,
                         EventsLost = sensor.EventsLost,
-                        Writes = batch.Writes.Select(w => new SensorWriteRow(w.Minute, w.Exe, w.Disk, w.Bytes)).ToList(),
+                        Writes = batch.Writes.Select(w => new SensorWriteRow(w.Minute, w.Exe, w.Disk, w.Bytes, w.WriteOps)).ToList(),
                         Folders = batch.Folders.Select(f => new SensorFolderRow(f.Exe, f.Folder, f.Bytes)).ToList(),
+                        Extensions = (batch.Extensions ?? Array.Empty<KeyedByteSample>()).Select(x => new SensorKeyedRow(x.Exe, x.Key, x.Bytes)).ToList(),
+                        Volumes = (batch.Volumes ?? Array.Empty<KeyedByteSample>()).Select(x => new SensorKeyedRow(x.Exe, x.Key, x.Bytes)).ToList(),
+                        Parents = (batch.Parents ?? Array.Empty<KeyedByteSample>()).Select(x => new SensorKeyedRow(x.Exe, x.Key, x.Bytes)).ToList(),
                     };
                 case "health":
                     var health = new List<DriveHealth>();

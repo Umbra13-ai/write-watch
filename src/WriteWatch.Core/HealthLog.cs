@@ -23,7 +23,11 @@ public sealed class HealthLog
         return string.Join('\t',
             h.ReadUtc.ToString("yyyy-MM-ddTHH:mm:ssZ", c), h.Disk.ToString(c), Clean(e.Serial), Clean(e.Model),
             h.DataUnitsWrittenBytes.ToString(c), h.DataUnitsReadBytes.ToString(c), h.PercentUsed.ToString(c),
-            h.PowerOnHours.ToString(c), h.AvailableSparePercent.ToString(c));
+            h.PowerOnHours.ToString(c), h.AvailableSparePercent.ToString(c),
+            h.TemperatureCelsius is int tc ? tc.ToString(c) : "",
+            h.CriticalWarning.ToString(c), h.AvailableSpareThresholdPercent.ToString(c),
+            h.HostWriteCommands.ToString(c), h.HostReadCommands.ToString(c),
+            h.UnsafeShutdowns.ToString(c), h.MediaErrors.ToString(c));
     }
 
     public static bool TryParse(string line, out Entry? entry)
@@ -31,12 +35,30 @@ public sealed class HealthLog
         entry = null;
         var p = line.Split('\t');
         var c = CultureInfo.InvariantCulture;
-        if (p.Length != 9) return false;
+        if (p.Length != 9 && p.Length != 16) return false;
         if (!DateTime.TryParseExact(p[0], "yyyy-MM-ddTHH:mm:ssZ", c, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var t)) return false;
         if (!int.TryParse(p[1], NumberStyles.None, c, out int disk)) return false;
         if (!long.TryParse(p[4], NumberStyles.None, c, out long written) || !long.TryParse(p[5], NumberStyles.None, c, out long read)) return false;
         if (!int.TryParse(p[6], NumberStyles.None, c, out int used) || !long.TryParse(p[7], NumberStyles.None, c, out long hours) || !int.TryParse(p[8], NumberStyles.None, c, out int spare)) return false;
-        entry = new Entry(new DriveHealth(disk, t, written, read, used, hours, spare), p[2], p[3]);
+        int? tempC = null;
+        int crit = 0, spareThresh = 0;
+        long hostWriteCmds = 0, hostReadCmds = 0, unsafeShutdowns = 0, mediaErrors = 0;
+        if (p.Length == 16)
+        {
+            if (p[9].Length > 0)
+            {
+                if (!int.TryParse(p[9], NumberStyles.AllowLeadingSign, c, out int tc)) return false;
+                tempC = tc;
+            }
+            if (!int.TryParse(p[10], NumberStyles.None, c, out crit)
+                || !int.TryParse(p[11], NumberStyles.None, c, out spareThresh)
+                || !long.TryParse(p[12], NumberStyles.None, c, out hostWriteCmds)
+                || !long.TryParse(p[13], NumberStyles.None, c, out hostReadCmds)
+                || !long.TryParse(p[14], NumberStyles.None, c, out unsafeShutdowns)
+                || !long.TryParse(p[15], NumberStyles.None, c, out mediaErrors))
+                return false;
+        }
+        entry = new Entry(new DriveHealth(disk, t, written, read, used, hours, spare, tempC, crit, spareThresh, hostWriteCmds, hostReadCmds, unsafeShutdowns, mediaErrors), p[2], p[3]);
         return true;
     }
 

@@ -21,10 +21,14 @@ public sealed class UsageStore
     private int _keepMinuteDays;
     private State _state = new();
     private bool _stateDirty;
-    // Per-folder amounts for the last 24 hours, by hour: hour -> app -> folder -> bytes. Not saved.
+    // Per-folder, extension, volume and parent-program amounts for the last 24 hours, by hour. Not saved.
     private readonly SortedDictionary<long, Dictionary<string, Dictionary<string, long>>> _folders = new();
+    private readonly SortedDictionary<long, Dictionary<string, Dictionary<string, long>>> _extensions = new();
+    private readonly SortedDictionary<long, Dictionary<string, Dictionary<string, long>>> _volumes = new();
+    private readonly SortedDictionary<long, Dictionary<string, Dictionary<string, long>>> _parents = new();
 
     public MinuteBuckets<AppDisk> Apps { get; } = new();
+    public MinuteBuckets<string> AppWriteOps { get; } = new();
     public MinuteBuckets<int> Drives { get; } = new();
     public HistoryFiles Files { get; }
 
@@ -77,26 +81,85 @@ public sealed class UsageStore
     /// Adds an amount. Amounts for minutes already saved (a late report) count toward the first unsaved minute, so
     /// totals stay right and nothing is saved twice.
     /// </summary>
-    public void AddApp(long minute, string app, int disk, long bytes) => Apps.Add(Placed(minute), new AppDisk(app, disk), bytes);
+    public void AddApp(long minute, string app, int disk, long bytes, long writeOps = 0)
+    {
+        long placed = Placed(minute);
+        Apps.Add(placed, new AppDisk(app, disk), bytes);
+        if (writeOps > 0) AppWriteOps.Add(placed, app, writeOps);
+    }
     public void AddDrive(long minute, int disk, long bytes) => Drives.Add(Placed(minute), disk, bytes);
 
-    public void AddFolder(long minute, string app, string folder, long bytes)
+    public void AddFolder(long minute, string app, string folder, long bytes) => AddKeyed(_folders, minute, app, folder, bytes);
+    public void AddExtension(long minute, string app, string ext, long bytes) => AddKeyed(_extensions, minute, app, ext, bytes);
+    public void AddVolume(long minute, string app, string volume, long bytes) => AddKeyed(_volumes, minute, app, volume, bytes);
+    public void AddParent(long minute, string app, string parent, long bytes) => AddKeyed(_parents, minute, app, parent, bytes);
+
+    private static void AddKeyed(SortedDictionary<long, Dictionary<string, Dictionary<string, long>>> map, long minute, string app, string key, long bytes)
     {
-        if (bytes <= 0 || folder.Length == 0) return;
+        if (bytes <= 0 || key.Length == 0) return;
         long hour = MinuteClock.HourStart(minute);
-        if (!_folders.TryGetValue(hour, out var byApp)) _folders[hour] = byApp = new(StringComparer.OrdinalIgnoreCase);
-        if (!byApp.TryGetValue(app, out var byFolder)) byApp[app] = byFolder = new(StringComparer.OrdinalIgnoreCase);
-        byFolder[folder] = byFolder.GetValueOrDefault(folder) + bytes;
+        if (!map.TryGetValue(hour, out var byApp)) map[hour] = byApp = new(StringComparer.OrdinalIgnoreCase);
+        if (!byApp.TryGetValue(app, out var byKey)) byApp[app] = byKey = new(StringComparer.OrdinalIgnoreCase);
+        byKey[key] = byKey.GetValueOrDefault(key) + bytes;
+    }
+
+    private static List<(string Key, long Bytes)> TopKeyedFor(SortedDictionary<long, Dictionary<string, Dictionary<string, long>>> map, string app, int max)
+    {
+        var sum = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var byApp in map.Values)
+            if (byApp.TryGetValue(app, out var byKey))
+                foreach (var (k, b) in byKey) sum[k] = sum.GetValueOrDefault(k) + b;
+        return sum.OrderByDescending(kv => kv.Value).Take(max).Select(kv => (kv.Key, kv.Value)).ToList();
     }
 
     /// <summary>The folder the app wrote most into over the last 24 hours (exact measurement only), or null.</summary>
-    public string? TopFolderFor(string app)
+    public string? TopFolderFor(string app) => TopFoldersFor(app, 1).FirstOrDefault().Folder;
+
+    /// <summary>Top folders the app wrote into over the last 24 hours (exact measurement only).</summary>
+    public List<(string Folder, long Bytes)> TopFoldersFor(string app, int max = 10) =>
+        TopKeyedFor(_folders, app, max).Select(x => (x.Key, x.Bytes)).ToList();
+
+    /// <summary>Top folders across all apps over the last 24 hours (exact measurement only), with the busiest app per folder.</summary>
+    public List<(string Folder, long Bytes, string TopApp)> TopFoldersAll(int max = 100)
     {
-        var sum = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var totals = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var perFolderApp = new Dictionary<string, Dictionary<string, long>>(StringComparer.OrdinalIgnoreCase);
         foreach (var byApp in _folders.Values)
-            if (byApp.TryGetValue(app, out var byFolder))
-                foreach (var (f, b) in byFolder) sum[f] = sum.GetValueOrDefault(f) + b;
-        return sum.Count == 0 ? null : sum.MaxBy(kv => kv.Value).Key;
+        {
+            foreach (var (app, byFolder) in byApp)
+            {
+                foreach (var (folder, bytes) in byFolder)
+                {
+                    totals[folder] = totals.GetValueOrDefault(folder) + bytes;
+                    if (!perFolderApp.TryGetValue(folder, out var apps)) perFolderApp[folder] = apps = new(StringComparer.OrdinalIgnoreCase);
+                    apps[app] = apps.GetValueOrDefault(app) + bytes;
+                }
+            }
+        }
+        return totals.OrderByDescending(kv => kv.Value).Take(max)
+            .Select(kv => (kv.Key, kv.Value, perFolderApp[kv.Key].MaxBy(a => a.Value).Key))
+            .ToList();
+    }
+
+    /// <summary>Top file extensions the app wrote over the last 24 hours (exact measurement only).</summary>
+    public List<(string Extension, long Bytes)> TopExtensionsFor(string app, int max = 8) =>
+        TopKeyedFor(_extensions, app, max).Select(x => (x.Key, x.Bytes)).ToList();
+
+    /// <summary>Drive letters (volumes such as C:, G:) the app wrote to over the last 24 hours (exact measurement only).</summary>
+    public List<(string Volume, long Bytes)> VolumesFor(string app) =>
+        TopKeyedFor(_volumes, app, 26).Select(x => (x.Key, x.Bytes)).ToList();
+
+    /// <summary>Parent apps that spawned this app over the last 24 hours (exact measurement only).</summary>
+    public List<(string Parent, long Bytes)> ParentsFor(string app, int max = 5) =>
+        TopKeyedFor(_parents, app, max).Select(x => (x.Key, x.Bytes)).ToList();
+
+    /// <summary>Write operation counts per app over a recent minute range (in-memory minutes).</summary>
+    public Dictionary<string, long> AppWriteOpsTotals(long from, long to)
+    {
+        var raw = AppWriteOps.Sum(Math.Max(from, CoverageStart), to);
+        var ci = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in raw) ci[k] = ci.GetValueOrDefault(k) + v;
+        return ci;
     }
 
     private long Placed(long minute) => Math.Max(minute, _state.LastMinuteSaved + 1);
@@ -170,10 +233,12 @@ public sealed class UsageStore
         if (keepFrom > CoverageStart)
         {
             Apps.PruneBefore(keepFrom);
+            AppWriteOps.PruneBefore(keepFrom);
             Drives.PruneBefore(keepFrom);
             CoverageStart = keepFrom;
         }
-        foreach (var h in _folders.Keys.Where(h => h < nowMinute - 1440).ToList()) _folders.Remove(h);
+        foreach (var map in new[] { _folders, _extensions, _volumes, _parents })
+            foreach (var h in map.Keys.Where(h => h < nowMinute - 1440).ToList()) map.Remove(h);
         Files.Prune(nowMinute, MinuteClock.LocalDay(nowMinute, _zone), _keepMinuteDays, keepHourlyDays, keepDailyDays);
 
         return written;
@@ -195,9 +260,33 @@ public sealed class UsageStore
     {
         var sums = Apps.Sum(Math.Max(from, CoverageStart), to);
         if (from < CoverageStart)
+        {
+            // For windows past hourly retention, read daily files for older completed days; else hourly files.
             foreach (var r in Files.ReadHours(MinuteClock.HourStart(from), Math.Min(CoverageStart, to)))
                 if (!r.IsDrive) { var k = new AppDisk(r.App, r.Disk); sums[k] = sums.GetValueOrDefault(k) + r.Bytes; }
+        }
         return AlertRules.ByApp(sums);
+    }
+
+    /// <summary>Average bytes written per day per app over the 7 completed local days before today.</summary>
+    public Dictionary<string, double> AppSevenDayDailyAverage(long nowMinute)
+    {
+        var today = MinuteClock.LocalDay(nowMinute, _zone);
+        long end = MinuteClock.LocalDayStart(today, _zone);
+        long start = MinuteClock.LocalDayStart(today.AddDays(-7), _zone);
+        var totals = AppTotals(start, end);
+        // Count how many of those 7 days actually have data (at least 1 day) so a fresh install doesn't divide 1 day by 7.
+        int activeDays = 0;
+        for (int i = 1; i <= 7; i++)
+        {
+            var d = today.AddDays(-i);
+            long ds = MinuteClock.LocalDayStart(d, _zone), de = MinuteClock.LocalDayStart(d.AddDays(1), _zone);
+            if (AppTotals(ds, de).Count > 0 || DriveTotals(ds, de).Count > 0) activeDays++;
+        }
+        if (activeDays == 0) return new(StringComparer.OrdinalIgnoreCase);
+        var avg = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (app, t) in totals) avg[app] = (double)t.Bytes / activeDays;
+        return avg;
     }
 
     /// <summary>Bytes per disk from the drives' own counters over a range, like <see cref="AppTotals"/>.</summary>

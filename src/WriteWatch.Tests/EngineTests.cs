@@ -197,4 +197,42 @@ public class EngineTests
         engine.Tick();
         Assert.Null(engine.Status.LastError);
     }
+
+    [Fact]
+    public void LegacyExtensionlessHistory_UnifiesWithCanonicalExeApp()
+    {
+        using var dir = new TempDir();
+        var clock = new FakeClock();
+        long m0 = MinuteClock.ToMinute(clock.Now);
+
+        // Seed legacy v1.0.0 history recorded without ".exe" (e.g. "postgres").
+        var seedStore = new UsageStore(dir.Path, TimeZoneInfo.Utc, 2);
+        seedStore.Load(m0 - 10);
+        seedStore.AddApp(m0 - 5, "postgres", 0, 5_000_000);
+        seedStore.Save(m0, 2, 90, 730);
+
+        var source = new FakeSource();
+        using var engine = new WatchEngine(new EngineOptions
+        {
+            DataDir = dir.Path,
+            UtcNow = () => clock.Now,
+            Zone = TimeZoneInfo.Utc,
+            Drives = new FakeDrives(),
+            OnlySource = source,
+        });
+        engine.StartWithoutTimer();
+        source.Batches.Enqueue(new SourceBatch(
+            new[] { new WriteSample(m0, @"C:\Program Files\DB\postgres.exe", 0, 1_000_000, 10) },
+            Array.Empty<FolderSample>()));
+        engine.Tick();
+
+        var totals = engine.AppTotals(m0 - 10, m0 + 1);
+        Assert.False(totals.ContainsKey("postgres"));
+        Assert.Equal(6_000_000, totals["postgres.exe"].Bytes);
+        Assert.Equal(@"C:\Program Files\DB\postgres.exe", engine.AppInfo("postgres.exe")?.Paths.FirstOrDefault());
+        Assert.Equal(@"C:\Program Files\DB\postgres.exe", engine.AppInfo("postgres")?.Paths.FirstOrDefault());
+
+        var series = engine.MinuteSeries(UsageStore.SeriesFilter.ForApp("postgres.exe"), m0, 10);
+        Assert.Equal(6_000_000, series.Sum());
+    }
 }

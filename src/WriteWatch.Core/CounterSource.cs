@@ -16,6 +16,7 @@ public sealed class CounterSource : IWriteSource
         public required SafeProcessHandle Handle { get; init; }
         public required string Exe { get; init; }
         public ulong LastWrite { get; set; }
+        public ulong LastWriteOps { get; set; }
         public void Dispose() => Handle.Dispose();
     }
 
@@ -42,7 +43,7 @@ public sealed class CounterSource : IWriteSource
         long minute = MinuteClock.ToMinute(utcNow);
         bool baselineOnly = _rebaseline;
         _rebaseline = false;
-        var writes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var writes = new Dictionary<string, (long Bytes, long Ops)>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Processes already tracked: count what they wrote since the last sample, including their final writes if
         //    they have exited (the handle keeps the counters readable), and drop the ones that exited.
@@ -55,8 +56,13 @@ public sealed class CounterSource : IWriteSource
             if (Native.GetProcessIoCounters(t.Handle, out var io))
             {
                 if (!baselineOnly && io.WriteTransferCount > t.LastWrite)
-                    writes[t.Exe] = writes.GetValueOrDefault(t.Exe) + (long)(io.WriteTransferCount - t.LastWrite);
+                {
+                    long ops = io.WriteOperationCount > t.LastWriteOps ? (long)(io.WriteOperationCount - t.LastWriteOps) : 0;
+                    var cur = writes.GetValueOrDefault(t.Exe);
+                    writes[t.Exe] = (cur.Bytes + (long)(io.WriteTransferCount - t.LastWrite), cur.Ops + ops);
+                }
                 t.LastWrite = io.WriteTransferCount;
+                t.LastWriteOps = io.WriteOperationCount;
             }
             if (exited) { t.Dispose(); _tracked.Remove(pid); }
         }
@@ -83,14 +89,17 @@ public sealed class CounterSource : IWriteSource
             bool startedAfterUs = Native.GetProcessTimes(h, out long created, out _, out _, out _)
                                   && DateTime.FromFileTimeUtc(created) > _startUtc;
             string exe = Native.TryGetImagePath(h) ?? exeName;
-            var t = new Tracked { Handle = h, Exe = exe, LastWrite = io.WriteTransferCount };
+            var t = new Tracked { Handle = h, Exe = exe, LastWrite = io.WriteTransferCount, LastWriteOps = io.WriteOperationCount };
             if (startedAfterUs && !baselineOnly && io.WriteTransferCount > 0)
-                writes[exe] = writes.GetValueOrDefault(exe) + (long)io.WriteTransferCount;
+            {
+                var cur = writes.GetValueOrDefault(exe);
+                writes[exe] = (cur.Bytes + (long)io.WriteTransferCount, cur.Ops + (long)io.WriteOperationCount);
+            }
             _tracked[pid] = t;
         }
         Unreadable = unreadable;
 
-        var samples = writes.Where(kv => kv.Value > 0).Select(kv => new WriteSample(minute, kv.Key, -1, kv.Value)).ToList();
+        var samples = writes.Where(kv => kv.Value.Bytes > 0).Select(kv => new WriteSample(minute, kv.Key, -1, kv.Value.Bytes, kv.Value.Ops)).ToList();
         return new SourceBatch(samples, Array.Empty<FolderSample>());
     }
 

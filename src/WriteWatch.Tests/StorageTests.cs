@@ -163,6 +163,59 @@ public class UsageStoreTests
         Assert.Equal(new[] { "2025.tsv", "2026.tsv" }, Names(files.DaysDir));
     }
 
+    [Fact]
+    public void WriteOps_MetadataAndTopFolders_AggregateAndPruneAfter24Hours()
+    {
+        using var dir = new TempDir();
+        long start = MinuteClock.ToMinute(new DateTime(2026, 12, 10, 10, 0, 0, DateTimeKind.Utc));
+        var store = new UsageStore(dir.Path, Utc, 2);
+        store.Load(start);
+
+        store.AddApp(start, "db.exe", 0, 16_384, writeOps: 4);
+        store.AddApp(start + 1, "db.exe", 0, 8_192, writeOps: 2);
+        store.AddFolder(start, "db.exe", @"C:\data\wal", 16_384);
+        store.AddFolder(start, "build.exe", @"G:\out\obj", 32_768);
+        store.AddExtension(start, "db.exe", ".wal", 16_384);
+        store.AddVolume(start, "db.exe", "C:", 24_576);
+        store.AddParent(start, "db.exe", "services.exe", 24_576);
+
+        Assert.Equal(6, store.AppWriteOpsTotals(start, start + 5)["db.exe"]);
+        Assert.Equal((@"C:\data\wal", 16_384L), Assert.Single(store.TopFoldersFor("db.exe", 5)));
+        var allFolders = store.TopFoldersAll(5);
+        Assert.Equal(2, allFolders.Count);
+        Assert.Equal(@"G:\out\obj", allFolders[0].Folder);
+        Assert.Equal("build.exe", allFolders[0].TopApp);
+        Assert.Equal((".wal", 16_384L), Assert.Single(store.TopExtensionsFor("db.exe", 5)));
+        Assert.Equal(("C:", 24_576L), Assert.Single(store.VolumesFor("db.exe")));
+        Assert.Equal(("services.exe", 24_576L), Assert.Single(store.ParentsFor("db.exe")));
+
+        // After 25 hours, the 24-hour metadata maps are pruned.
+        store.Save(start + 25 * 60, 2, 90, 730);
+        Assert.Empty(store.TopFoldersFor("db.exe", 5));
+        Assert.Empty(store.TopFoldersAll(5));
+        Assert.Empty(store.TopExtensionsFor("db.exe", 5));
+        Assert.Empty(store.VolumesFor("db.exe"));
+        Assert.Empty(store.ParentsFor("db.exe"));
+    }
+
+    [Fact]
+    public void SevenDayDailyAverage_ComputesPriorCompletedDays()
+    {
+        using var dir = new TempDir();
+        long day1 = MinuteClock.ToMinute(new DateTime(2026, 12, 8, 12, 0, 0, DateTimeKind.Utc));
+        long day2 = MinuteClock.ToMinute(new DateTime(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc));
+        long today = MinuteClock.ToMinute(new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc));
+        var store = new UsageStore(dir.Path, Utc, 2);
+        store.Load(day1);
+        store.AddApp(day1, "db.exe", 0, 1000);
+        store.Save(day2, 2, 90, 730);
+        store.AddApp(day2, "db.exe", 0, 3000);
+        store.Save(today, 2, 90, 730);
+
+        var avgs = store.AppSevenDayDailyAverage(today);
+        Assert.Equal(2000, avgs["db.exe"]);
+    }
+
     private static string[] Names(string dir) => Directory.GetFiles(dir).Select(Path.GetFileName).OrderBy(n => n).ToArray()!;
 }
 

@@ -13,7 +13,16 @@ public sealed record DiskInfo(int Number, string Model, string Serial, string Bu
 }
 
 /// <summary>The SSD's own lifetime counters from its NVMe health log.</summary>
-public sealed record DriveHealth(int Disk, DateTime ReadUtc, long DataUnitsWrittenBytes, long DataUnitsReadBytes, int PercentUsed, long PowerOnHours, int AvailableSparePercent);
+public sealed record DriveHealth(
+    int Disk, DateTime ReadUtc, long DataUnitsWrittenBytes, long DataUnitsReadBytes,
+    int PercentUsed, long PowerOnHours, int AvailableSparePercent,
+    int? TemperatureCelsius = null,
+    int CriticalWarning = 0,
+    int AvailableSpareThresholdPercent = 0,
+    long HostWriteCommands = 0,
+    long HostReadCommands = 0,
+    long UnsafeShutdowns = 0,
+    long MediaErrors = 0);
 
 /// <summary>Reads the disks on this PC and their counters. All queries are read-only.</summary>
 public static class Drives
@@ -166,13 +175,54 @@ public static class NvmeHealthLog
     public static DriveHealth Parse(int disk, DateTime utcNow, ReadOnlySpan<byte> log)
     {
         if (log.Length < 512) throw new ArgumentException("An NVMe health log is 512 bytes.", nameof(log));
+        ushort tempK = BinaryPrimitives.ReadUInt16LittleEndian(log.Slice(1, 2));
+        int? tempC = tempK >= 100 && tempK <= 1000 ? tempK - 273 : null;
         return new DriveHealth(
             disk, utcNow,
             DataUnitsWrittenBytes: ToBytes(Read128(log, 48)),
             DataUnitsReadBytes: ToBytes(Read128(log, 32)),
             PercentUsed: log[5],
             PowerOnHours: Clamp(Read128(log, 128)),
-            AvailableSparePercent: log[3]);
+            AvailableSparePercent: log[3],
+            TemperatureCelsius: tempC,
+            CriticalWarning: log[0],
+            AvailableSpareThresholdPercent: log[4],
+            HostWriteCommands: Clamp(Read128(log, 80)),
+            HostReadCommands: Clamp(Read128(log, 64)),
+            UnsafeShutdowns: Clamp(Read128(log, 144)),
+            MediaErrors: Clamp(Read128(log, 160)));
+    }
+
+    /// <summary>Plain-language description of the NVMe Critical Warning bitmask (byte 0).</summary>
+    public static string DescribeCriticalWarning(int flags)
+    {
+        if (flags == 0) return "None";
+        var parts = new List<string>();
+        if ((flags & 0x01) != 0) parts.Add("available spare below threshold");
+        if ((flags & 0x02) != 0) parts.Add("temperature outside limit");
+        if ((flags & 0x04) != 0) parts.Add("media reliability degraded");
+        if ((flags & 0x08) != 0) parts.Add("media in read-only mode");
+        if ((flags & 0x10) != 0) parts.Add("volatile memory backup failed");
+        if ((flags & ~0x1F) != 0) parts.Add($"flag 0x{flags:X2}");
+        return string.Join(", ", parts);
+    }
+
+    /// <summary>Projected bytes written over a year at the given daily rate.</summary>
+    public static long ProjectedYearlyBytes(double avgDailyBytes) =>
+        avgDailyBytes <= 0 ? 0 : (long)Math.Min(avgDailyBytes * 365.25, long.MaxValue);
+
+    /// <summary>
+    /// Estimated years until 100% of rated endurance is used, based on <see cref="DriveHealth.PercentUsed"/>,
+    /// <see cref="DriveHealth.DataUnitsWrittenBytes"/>, and recent average daily writes. Null when not enough data.
+    /// </summary>
+    public static double? EstimatedYearsRemaining(DriveHealth health, double avgDailyBytes)
+    {
+        if (health.PercentUsed <= 0 || health.PercentUsed >= 100 || health.DataUnitsWrittenBytes <= 0 || avgDailyBytes <= 0)
+            return null;
+        double inferredRatedBytes = health.DataUnitsWrittenBytes / (health.PercentUsed / 100.0);
+        double remainingBytes = inferredRatedBytes - health.DataUnitsWrittenBytes;
+        if (remainingBytes <= 0) return 0;
+        return remainingBytes / (avgDailyBytes * 365.25);
     }
 
     private static UInt128 Read128(ReadOnlySpan<byte> s, int offset) => BinaryPrimitives.ReadUInt128LittleEndian(s.Slice(offset, 16));

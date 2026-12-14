@@ -23,8 +23,8 @@ public class WriteAttributorTests
         a.OnDiskWrite(100, 0, 0xAA, 4096, @"C:\data\x.bin", T);
         a.OnDiskWrite(100, 1, 0xBB, 100, @"D:\y.bin", T);
         var b = a.Drain();
-        Assert.Contains(new WriteSample(M, @"C:\Apps\tool.exe", 0, 8192), b.Writes);
-        Assert.Contains(new WriteSample(M, @"C:\Apps\tool.exe", 1, 100), b.Writes);
+        Assert.Contains(new WriteSample(M, @"C:\Apps\tool.exe", 0, 8192, 2), b.Writes);
+        Assert.Contains(new WriteSample(M, @"C:\Apps\tool.exe", 1, 100, 1), b.Writes);
         Assert.Contains(new FolderSample(@"C:\Apps\tool.exe", @"C:\data", 8192), b.Folders);
     }
 
@@ -38,8 +38,8 @@ public class WriteAttributorTests
         a.OnDiskWrite(4, 0, 0xF2, 500, null, T.AddSeconds(5));         // a file nobody was seen writing
         a.OnDiskWrite(-1, 0, 0xF1, 10, null, T.AddSeconds(5));         // issuer unknown: same rule as System
         var b = a.Drain();
-        Assert.Contains(new WriteSample(M, @"C:\Apps\agent.exe", 0, 1_000_010), b.Writes);
-        Assert.Contains(new WriteSample(M, WriteAttributor.SystemName, 0, 500), b.Writes);
+        Assert.Contains(new WriteSample(M, @"C:\Apps\agent.exe", 0, 1_000_010, 2), b.Writes);
+        Assert.Contains(new WriteSample(M, WriteAttributor.SystemName, 0, 500, 1), b.Writes);
     }
 
     [Fact]
@@ -103,6 +103,85 @@ public class WriteAttributorTests
         var again = a.Drain();
         Assert.Empty(again.Writes);
         Assert.Empty(again.Folders);
+        Assert.Empty(again.Extensions ?? Array.Empty<KeyedByteSample>());
+        Assert.Empty(again.Volumes ?? Array.Empty<KeyedByteSample>());
+        Assert.Empty(again.Parents ?? Array.Empty<KeyedByteSample>());
+    }
+
+    [Fact]
+    public void OnProcessStart_ResolvesBareImageName_ToFullDosPath()
+    {
+        var a = New(pid => pid switch
+        {
+            10 => @"C:\Program Files\ExampleDB\bin\db.exe",
+            11 => null,
+            _ => null,
+        });
+        a.OnProcessStart(10, "db.exe");
+        a.OnProcessStart(11, "ephemeral.exe");
+        a.OnDiskWrite(10, 0, 0, 4096, @"C:\data\main.wal", T);
+        a.OnDiskWrite(11, 0, 0, 1024, @"C:\temp\a.tmp", T);
+        var b = a.Drain();
+        Assert.Contains(new WriteSample(M, @"C:\Program Files\ExampleDB\bin\db.exe", 0, 4096, 1), b.Writes);
+        Assert.Contains(new WriteSample(M, "ephemeral.exe", 0, 1024, 1), b.Writes);
+    }
+
+    [Fact]
+    public void TracksWriteOps_Extensions_Volumes_AndParents()
+    {
+        var a = New();
+        a.OnProcessStart(100, @"C:\Apps\editor.exe");
+        a.OnProcessStart(200, @"C:\Apps\compiler.exe", parentPid: 100);
+        a.OnDiskWrite(200, 0, 0x1, 4096, @"C:\work\out\app.OBJ", T);
+        a.OnDiskWrite(200, 0, 0x2, 2048, @"C:\work\out\app.obj", T);
+        a.OnDiskWrite(200, 0, 0x3, 1024, @"G:\cache\state.wal", T);
+        a.OnDiskWrite(200, 0, 0x4, 512, @"G:\cache\noext", T);
+
+        var b = a.Drain();
+        Assert.Contains(new WriteSample(M, @"C:\Apps\compiler.exe", 0, 7680, 4), b.Writes);
+        Assert.Equal(2, b.Extensions!.Count);
+        Assert.Contains(new KeyedByteSample(@"C:\Apps\compiler.exe", ".obj", 6144), b.Extensions!);
+        Assert.Contains(new KeyedByteSample(@"C:\Apps\compiler.exe", ".wal", 1024), b.Extensions!);
+        Assert.Contains(new KeyedByteSample(@"C:\Apps\compiler.exe", "C:", 6144), b.Volumes!);
+        Assert.Contains(new KeyedByteSample(@"C:\Apps\compiler.exe", "G:", 1536), b.Volumes!);
+        Assert.Contains(new KeyedByteSample(@"C:\Apps\compiler.exe", @"C:\Apps\editor.exe", 7680), b.Parents!);
+    }
+
+    [Fact]
+    public void NtDevicePaths_TranslateToDosPaths_AndFileWritePathProvidesFallback()
+    {
+        var mapper = new NtPathMapper(() => new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"\Device\HarddiskVolume1"] = "Z:",
+            [@"\Device\HarddiskVolume10"] = "C:",
+            [@"\Device\HarddiskVolume11"] = "G:",
+        });
+        Assert.Equal(@"C:\Program Files\App\app.exe", mapper.ToDosPath(@"\Device\HarddiskVolume10\Program Files\App\app.exe"));
+        Assert.Equal(@"G:\cache\build.obj", mapper.ToDosPath(@"\Device\HarddiskVolume11\cache\build.obj"));
+        Assert.Equal(@"C:\already\dos.txt", mapper.ToDosPath(@"C:\already\dos.txt"));
+
+        var a = new WriteAttributor(_ => null, TimeSpan.FromMinutes(60), 1000, mapper.ToDosPath);
+        a.OnProcessStart(100, @"\Device\HarddiskVolume10\Program Files\DB\db.exe");
+        // Cache write gives NT path; System flush later has empty filePath -> should fall back to translated FileIOWrite path.
+        a.OnFileWrite(100, 0xABC, T, @"\Device\HarddiskVolume11\data\main.wal");
+        a.OnDiskWrite(4, 0, 0xABC, 8192, null, T.AddSeconds(2));
+
+        var b = a.Drain();
+        Assert.Contains(new WriteSample(M, @"C:\Program Files\DB\db.exe", 0, 8192, 1), b.Writes);
+        Assert.Contains(new FolderSample(@"C:\Program Files\DB\db.exe", @"G:\data", 8192), b.Folders);
+        Assert.Contains(new KeyedByteSample(@"C:\Program Files\DB\db.exe", "G:", 8192), b.Volumes!);
+        Assert.Contains(new KeyedByteSample(@"C:\Program Files\DB\db.exe", ".wal", 8192), b.Extensions!);
+    }
+
+    [Fact]
+    public void ExeOf_ExtractsFullPathFromCommandLine_WhenImageNameIsBare()
+    {
+        Assert.Equal(@"C:\Program Files\Git\cmd\git.exe",
+            EtwSensor.ExeOf("git.exe", "\"C:\\Program Files\\Git\\cmd\\git.exe\" status --short", "git"));
+        Assert.Equal(@"C:\Go\bin\go.exe",
+            EtwSensor.ExeOf("go.exe", @"C:\Go\bin\go.exe build ./...", "go"));
+        Assert.Equal("bare.exe",
+            EtwSensor.ExeOf("bare.exe", "bare.exe --flag", "bare"));
     }
 }
 
@@ -213,6 +292,29 @@ public class SensorPipeTests
         var reply = await Task.Run(() => SensorPipe.Ask(name, new SensorRequest("hello"), Sid, 3000, out _));
         Assert.NotNull(reply);
         lock (errors) Assert.Contains("A client took too long and was dropped.", errors);
+        await StopsCleanly(serving, cts);
+    }
+
+    [Fact]
+    public async Task Reply_RoundTripsWriteOps_Extensions_Volumes_AndParents()
+    {
+        string name = UniquePipe();
+        using var server = SensorPipe.CreateServer(name, Sd);
+        using var cts = new CancellationTokenSource();
+        var serving = Task.Run(() => SensorPipe.ServeAsync(server, _ => new SensorReply
+        {
+            Writes = new() { new(1, @"C:\Apps\a.exe", 0, 8192, 2) },
+            Extensions = new() { new(@"C:\Apps\a.exe", ".wal", 8192) },
+            Volumes = new() { new(@"C:\Apps\a.exe", "C:", 8192) },
+            Parents = new() { new(@"C:\Apps\a.exe", "shell.exe", 8192) },
+        }, cts.Token));
+
+        var reply = await Task.Run(() => SensorPipe.Ask(name, new SensorRequest("drain"), Sid, 2000, out _));
+        Assert.NotNull(reply);
+        Assert.Equal(new SensorWriteRow(1, @"C:\Apps\a.exe", 0, 8192, 2), Assert.Single(reply!.Writes));
+        Assert.Equal(new SensorKeyedRow(@"C:\Apps\a.exe", ".wal", 8192), Assert.Single(reply.Extensions!));
+        Assert.Equal(new SensorKeyedRow(@"C:\Apps\a.exe", "C:", 8192), Assert.Single(reply.Volumes!));
+        Assert.Equal(new SensorKeyedRow(@"C:\Apps\a.exe", "shell.exe", 8192), Assert.Single(reply.Parents!));
         await StopsCleanly(serving, cts);
     }
 }

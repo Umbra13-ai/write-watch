@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using WriteWatch.Core;
 
 namespace WriteWatch;
@@ -16,26 +17,68 @@ internal sealed class MainForm : Form
     private bool _reallyClose;
 
     // Top writers
-    private readonly ListView _top = NewList(("App", 200), ("Written", 90), ("Share", 60), ("Drive", 150), ("Program", 420));
+    private readonly ListView _top = NewList(
+        ("App", 130, HorizontalAlignment.Left),
+        ("Written", 82, HorizontalAlignment.Right),
+        ("Share", 66, HorizontalAlignment.Right),
+        ("Last min", 98, HorizontalAlignment.Right),
+        ("vs 7d avg", 92, HorizontalAlignment.Right),
+        ("Avg write", 88, HorizontalAlignment.Right),
+        ("Drive", 128, HorizontalAlignment.Left),
+        ("Program", 410, HorizontalAlignment.Left));
+    private readonly ListView _topFolders = NewList(
+        ("Folder (last 24 hours)", 580, HorizontalAlignment.Left),
+        ("Written", 95, HorizontalAlignment.Right),
+        ("Share", 72, HorizontalAlignment.Right),
+        ("Top app", 220, HorizontalAlignment.Left));
+    private readonly TextBox _topDetail = ReadOnlyText();
+    private readonly RadioButton _top5m = new() { Text = "Last 5 min", AutoSize = true };
     private readonly RadioButton _topHour = new() { Text = "Last hour", AutoSize = true, Checked = true };
     private readonly RadioButton _topToday = new() { Text = "Today", AutoSize = true };
+    private readonly RadioButton _top24h = new() { Text = "Last 24 hours", AutoSize = true };
     private readonly RadioButton _topWeek = new() { Text = "Last 7 days", AutoSize = true };
+    private readonly RadioButton _topMonth = new() { Text = "Last 30 days", AutoSize = true };
+    private readonly ComboBox _topView = new() { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Width = 175 };
+    private readonly ComboBox _topDrive = new() { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Width = 165 };
+    private readonly TextBox _topFilter = new() { Width = 180, PlaceholderText = "Filter apps or folders..." };
+    private readonly Button _topCopy = new() { Text = "Copy summary", AutoSize = true };
     private readonly Label _topSummary = new() { AutoSize = true, Padding = new Padding(0, 6, 0, 0) };
-    private readonly Label _modeBanner = new() { AutoSize = true, MaximumSize = new Size(900, 0), Padding = new Padding(8), Margin = new Padding(0, 0, 0, 6) };
+    private readonly Label _modeBanner = new() { AutoSize = true, MaximumSize = new Size(1040, 0), Padding = new Padding(8), Margin = new Padding(0, 0, 0, 6) };
+    private int _topSortCol = 1;
+    private bool _topSortDesc = true;
+    private readonly ContextMenuStrip _topMenu = new();
 
     // App history
-    private readonly ComboBox _appPick = new() { DropDownStyle = ComboBoxStyle.DropDown, Width = 260, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems };
-    private readonly ComboBox _appRange = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
+    private readonly ComboBox _appPick = new() { DropDownStyle = ComboBoxStyle.DropDown, FlatStyle = FlatStyle.Flat, Width = 260, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems };
+    private readonly ComboBox _appRange = new() { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Width = 210 };
     private readonly BarChart _appChart = new() { Dock = DockStyle.Fill, MinimumSize = new Size(300, 200) };
     private readonly TextBox _appDetails = ReadOnlyText();
 
     // Drives
-    private readonly ListView _drives = NewList(("Drive", 150), ("Model", 230), ("Type", 70), ("Last minute", 90), ("Today", 80), ("Last 7 days", 90), ("Lifetime written", 120), ("Life used", 70), ("Power-on hours", 100));
+    private readonly ListView _drives = NewList(
+        ("Drive", 118, HorizontalAlignment.Left),
+        ("Model", 155, HorizontalAlignment.Left),
+        ("Type", 82, HorizontalAlignment.Left),
+        ("Last min", 82, HorizontalAlignment.Right),
+        ("Today", 72, HorizontalAlignment.Right),
+        ("7d avg/day", 94, HorizontalAlignment.Right),
+        ("Lifetime written", 118, HorizontalAlignment.Right),
+        ("Lifetime read", 104, HorizontalAlignment.Right),
+        ("Life used", 74, HorizontalAlignment.Right),
+        ("Spare", 62, HorizontalAlignment.Right),
+        ("Temp", 58, HorizontalAlignment.Right),
+        ("Power-on hrs", 98, HorizontalAlignment.Right));
     private readonly BarChart _driveChart = new() { Dock = DockStyle.Fill, MinimumSize = new Size(300, 160) };
     private readonly TextBox _driveHistory = ReadOnlyText();
+    private SplitContainer? _topSplit;
+    private SplitContainer? _driveSplit;
 
     // Alerts
-    private readonly ListView _alerts = NewList(("Time", 130), ("Rule", 170), ("App or drive", 200), ("Amount", 90));
+    private readonly ListView _alerts = NewList(
+        ("Time", 130, HorizontalAlignment.Left),
+        ("Rule", 170, HorizontalAlignment.Left),
+        ("App or drive", 200, HorizontalAlignment.Left),
+        ("Amount", 90, HorizontalAlignment.Right));
     private readonly TextBox _alertWhy = ReadOnlyText();
     private readonly Button _alertOpenApp = new() { Text = "Show this app's history", AutoSize = true, Enabled = false };
 
@@ -57,12 +100,13 @@ internal sealed class MainForm : Form
         Icon = AppIcons.Load();
         AutoScaleMode = AutoScaleMode.Font;
         Font = new Font("Segoe UI", 9f);
-        ClientSize = new Size(1040, 680);
-        MinimumSize = new Size(760, 480);
+        ClientSize = new Size(1180, 740);
+        MinimumSize = new Size(920, 620);
         StartPosition = FormStartPosition.CenterScreen;
 
         _settingsPage = new SettingsPage(engine) { Dock = DockStyle.Fill };
         _settingsPage.Saved += () => SettingsSaved?.Invoke();
+        _tabs.Padding = new Point(10, 4);
         _tabs.TabPages.Add(Page("Top writers", BuildTop()));
         _tabs.TabPages.Add(Page("App history", BuildAppHistory()));
         _tabs.TabPages.Add(Page("Drives", BuildDrives()));
@@ -78,18 +122,151 @@ internal sealed class MainForm : Form
 
         _refresh.Tick += (_, _) => { if (Visible && WindowState != FormWindowState.Minimized) RefreshCurrent(); };
         _refresh.Start();
-        Shown += (_, _) => RefreshCurrent();
+        Shown += (_, _) =>
+        {
+            ApplyInitialLayout();
+            RefreshCurrent();
+        };
+    }
+
+    private bool _layoutApplied;
+    private bool _driveSplitSized;
+    private void ApplyInitialLayout()
+    {
+        if (_layoutApplied) return;
+        _layoutApplied = true;
+        if (_topSplit is not null && _topSplit.Height > 120)
+            _topSplit.SplitterDistance = Math.Clamp((int)(_topSplit.Height * 0.66), _topSplit.Panel1MinSize, Math.Max(_topSplit.Panel1MinSize, _topSplit.Height - _topSplit.Panel2MinSize - _topSplit.SplitterWidth));
+    }
+
+    private void EnsureDriveSplitSized()
+    {
+        if (_driveSplitSized || _driveSplit is null || _driveSplit.Width <= 400) return;
+        _driveSplitSized = true;
+        _driveSplit.SplitterDistance = Math.Clamp((int)(_driveSplit.Width * 0.58), _driveSplit.Panel1MinSize, Math.Max(_driveSplit.Panel1MinSize, _driveSplit.Width - _driveSplit.Panel2MinSize - _driveSplit.SplitterWidth));
     }
 
     // ---- Building the pages ---------------------------------------------------------------------------------
 
     private Control BuildTop()
     {
-        var choose = Row(new Label { Text = "Show:", AutoSize = true, Padding = new Padding(0, 4, 6, 0) }, _topHour, _topToday, _topWeek);
-        foreach (var rb in new[] { _topHour, _topToday, _topWeek }) rb.CheckedChanged += (_, _) => { if (rb.Checked) RefreshTop(); };
-        _top.DoubleClick += (_, _) => { if (_top.SelectedItems.Count > 0) OpenAppHistory((string)_top.SelectedItems[0].Tag!); };
-        var hint = new Label { Text = "Double-click an app to see its history.", AutoSize = true, ForeColor = SystemColors.GrayText, Padding = new Padding(0, 4, 0, 0) };
-        return Stack(_modeBanner, choose, Fill(_top), _topSummary, hint);
+        var rangeRow = WrapRow(new Label { Text = "Show:", AutoSize = true, Padding = new Padding(0, 4, 6, 0) },
+            _top5m, _topHour, _topToday, _top24h, _topWeek, _topMonth);
+        foreach (var rb in new[] { _top5m, _topHour, _topToday, _top24h, _topWeek, _topMonth })
+            rb.CheckedChanged += (_, _) => { if (rb.Checked) RefreshTop(); };
+
+        _topView.Items.AddRange(new object[] { "By app", "Top folders (24h)" });
+        _topView.SelectedIndex = 0;
+        _topView.SelectedIndexChanged += (_, _) => { ToggleTopView(); RefreshTop(); };
+
+        _topDrive.Items.Add("All drives");
+        _topDrive.SelectedIndex = 0;
+        _topDrive.SelectedIndexChanged += (_, _) => RefreshTop();
+
+        _topFilter.TextChanged += (_, _) => RefreshTop();
+        _topCopy.Click += (_, _) => CopyTopSummary();
+
+        var filterRow = WrapRow(
+            new Label { Text = "View:", AutoSize = true, Padding = new Padding(0, 4, 4, 0) }, _topView,
+            new Label { Text = "Drive:", AutoSize = true, Padding = new Padding(10, 4, 4, 0) }, _topDrive,
+            new Label { Text = "Filter:", AutoSize = true, Padding = new Padding(10, 4, 4, 0) }, _topFilter,
+            _topCopy);
+
+        _top.DoubleClick += (_, _) => { if (SelectedTopApp() is { } app) OpenAppHistory(app); };
+        _top.SelectedIndexChanged += (_, _) => RefreshTopDetail();
+        _top.ColumnClick += (_, e) =>
+        {
+            if (_topSortCol == e.Column) _topSortDesc = !_topSortDesc;
+            else { _topSortCol = e.Column; _topSortDesc = e.Column is >= 1 and <= 5; }
+            RefreshTop();
+        };
+        BuildTopContextMenu();
+        _top.ContextMenuStrip = _topMenu;
+
+        _topFolders.Visible = false;
+        _topFolders.DoubleClick += (_, _) =>
+        {
+            if (_topFolders.SelectedItems.Count > 0 && _topFolders.SelectedItems[0].Tag is string folder && Directory.Exists(folder))
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = false });
+        };
+
+        var listHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        listHost.Controls.Add(_top);
+        listHost.Controls.Add(_topFolders);
+
+        _topSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
+        _topSplit.Panel1.Controls.Add(listHost);
+        _topSplit.Panel2.Controls.Add(_topDetail);
+
+        var hint = new Label { Text = "Click an app for folders, extensions and parent programs. Double-click for history; click column headers to sort.", AutoSize = true, ForeColor = SystemColors.GrayText, Padding = new Padding(0, 4, 0, 0) };
+        return Stack(_modeBanner, rangeRow, filterRow, Fill(_topSplit), _topSummary, hint);
+    }
+
+    private void BuildTopContextMenu()
+    {
+        var openHistory = new ToolStripMenuItem("Show app history");
+        openHistory.Click += (_, _) => { if (SelectedTopApp() is { } app) OpenAppHistory(app); };
+        var openFolder = new ToolStripMenuItem("Open top folder");
+        openFolder.Click += (_, _) =>
+        {
+            if (SelectedTopApp() is { } app && _engine.TopFolderFor(app) is { } folder && Directory.Exists(folder))
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = false });
+        };
+        var copyPath = new ToolStripMenuItem("Copy program path");
+        copyPath.Click += (_, _) =>
+        {
+            if (SelectedTopApp() is { } app && _engine.AppInfo(app)?.Paths.FirstOrDefault() is { Length: > 0 } path)
+                Clipboard.SetText(path);
+        };
+        var toggleIgnore = new ToolStripMenuItem("Ignore app");
+        toggleIgnore.Click += (_, _) =>
+        {
+            if (SelectedTopApp() is not { } app) return;
+            var s = _engine.Settings;
+            if (s.IsIgnored(app)) s.IgnoredApps.RemoveAll(a => string.Equals(a, app, StringComparison.OrdinalIgnoreCase));
+            else s.IgnoredApps.Add(app);
+            _engine.ApplySettings(s);
+            RefreshTop();
+        };
+        _topMenu.Opening += (_, e) =>
+        {
+            if (SelectedTopApp() is not { } app) { e.Cancel = true; return; }
+            openFolder.Enabled = _engine.TopFolderFor(app) is { } f && Directory.Exists(f);
+            copyPath.Enabled = _engine.AppInfo(app)?.Paths.Count > 0;
+            toggleIgnore.Text = _engine.Settings.IsIgnored(app) ? "Stop ignoring app" : "Ignore app";
+        };
+        _topMenu.Items.AddRange(new ToolStripItem[] { openHistory, openFolder, copyPath, new ToolStripSeparator(), toggleIgnore });
+    }
+
+    private void ToggleTopView()
+    {
+        bool foldersView = _topView.SelectedIndex == 1;
+        _top.Visible = !foldersView;
+        _topFolders.Visible = foldersView;
+        _topDrive.Enabled = !foldersView;
+        foreach (var rb in new[] { _top5m, _topHour, _topToday, _top24h, _topWeek, _topMonth }) rb.Enabled = !foldersView;
+    }
+
+    private string? SelectedTopApp() => _top.SelectedItems.Count > 0 ? _top.SelectedItems[0].Tag as string : null;
+
+    private void CopyTopSummary()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(_topSummary.Text);
+        sb.AppendLine();
+        if (_topView.SelectedIndex == 1)
+        {
+            sb.AppendLine("Folder\tWritten (24h)\tShare\tTop app");
+            foreach (ListViewItem item in _topFolders.Items.Cast<ListViewItem>().Take(30))
+                sb.AppendLine(string.Join('\t', item.SubItems.Cast<ListViewItem.ListViewSubItem>().Select(s => s.Text)));
+        }
+        else
+        {
+            sb.AppendLine("App\tWritten\tShare\tLast min\tvs 7d avg\tAvg write\tDrive\tProgram");
+            foreach (ListViewItem item in _top.Items.Cast<ListViewItem>().Take(30))
+                sb.AppendLine(string.Join('\t', item.SubItems.Cast<ListViewItem.ListViewSubItem>().Select(s => s.Text)));
+        }
+        try { Clipboard.SetText(sb.ToString()); } catch (System.Runtime.InteropServices.ExternalException) { }
     }
 
     private Control BuildAppHistory()
@@ -101,7 +278,7 @@ internal sealed class MainForm : Form
         _appPick.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) RefreshAppHistory(); };
         var top = Row(new Label { Text = "App:", AutoSize = true, Padding = new Padding(0, 4, 4, 0) }, _appPick,
             new Label { Text = "Range:", AutoSize = true, Padding = new Padding(16, 4, 4, 0) }, _appRange);
-        var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, SplitterDistance = 300 };
+        var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, SplitterDistance = 290 };
         split.Panel1.Controls.Add(_appChart);
         split.Panel2.Controls.Add(_appDetails);
         return Stack(top, Fill(split));
@@ -111,10 +288,10 @@ internal sealed class MainForm : Form
     {
         _drives.SelectedIndexChanged += (_, _) => RefreshDriveChart();
         var caption = new Label { Text = "Daily writes to the selected drive, last 30 days (the drive's own counter, all programs):", AutoSize = true, Padding = new Padding(0, 8, 0, 4) };
-        var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, SplitterDistance = 600 };
-        split.Panel1.Controls.Add(_driveChart);
-        split.Panel2.Controls.Add(_driveHistory);
-        return Stack(Fixed(_drives, LogicalToDeviceUnits(140)), caption, Fill(split));
+        _driveSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical };
+        _driveSplit.Panel1.Controls.Add(_driveChart);
+        _driveSplit.Panel2.Controls.Add(_driveHistory);
+        return Stack(Fixed(_drives, LogicalToDeviceUnits(145)), caption, Fill(_driveSplit));
     }
 
     private Control BuildAlerts()
@@ -158,7 +335,7 @@ internal sealed class MainForm : Form
         {
             case 0: RefreshTop(); break;
             case 1: RefreshAppHistory(); break;
-            case 2: RefreshDrives(); break;
+            case 2: EnsureDriveSplitSized(); RefreshDrives(); break;
             case 3: RefreshAlerts(); AlertsSeen?.Invoke(); break;
         }
     }
@@ -194,34 +371,228 @@ internal sealed class MainForm : Form
               "Install with \"Measure exact disk writes\" ticked for exact numbers (see Help).";
     }
 
+    private void SyncDriveFilter()
+    {
+        var desired = new List<object> { "All drives" };
+        foreach (var d in _engine.Disks) desired.Add(d.Label);
+        var current = _topDrive.Items.Cast<object>().ToList();
+        if (desired.SequenceEqual(current)) return;
+        string sel = _topDrive.Text;
+        _topDrive.BeginUpdate();
+        _topDrive.Items.Clear();
+        _topDrive.Items.AddRange(desired.ToArray());
+        int idx = desired.IndexOf(sel);
+        _topDrive.SelectedIndex = idx >= 0 ? idx : 0;
+        _topDrive.EndUpdate();
+    }
+
+    private sealed record TopRowData(
+        string App, long Bytes, double SharePct, double LastMinBps, double? VsAvgPct, long AvgWriteBytes,
+        string DriveText, string ProgramText, bool Ignored);
+
     private void RefreshTop()
     {
+        SyncDriveFilter();
+        string filterText = _topFilter.Text.Trim();
+        if (_topView.SelectedIndex == 1)
+        {
+            RefreshTopFolders(filterText);
+            return;
+        }
+
         long now = _engine.NowMinute;
-        long from = _topHour.Checked ? now - 59
-            : _topToday.Checked ? MinuteClock.LocalDayStart(MinuteClock.LocalDay(now, _engine.Zone), _engine.Zone)
-            : now - 7 * 1440 + 1;
+        long todayStart = MinuteClock.LocalDayStart(MinuteClock.LocalDay(now, _engine.Zone), _engine.Zone);
+        long from = _top5m.Checked ? now - 4
+            : _topHour.Checked ? now - 59
+            : _topToday.Checked ? todayStart
+            : _top24h.Checked ? now - 1439
+            : _topWeek.Checked ? now - 7 * 1440 + 1
+            : now - 30 * 1440 + 1;
+        double windowMinutes = Math.Max(1, now - from + 1);
+        bool showBaseline = _topToday.Checked || _top24h.Checked;
+
+        int? diskFilter = null;
+        if (_topDrive.SelectedIndex > 0 && _topDrive.SelectedIndex - 1 < _engine.Disks.Count)
+            diskFilter = _engine.Disks[_topDrive.SelectedIndex - 1].Number;
+
         var totals = _engine.AppTotals(from, now + 1);
-        long all = totals.Values.Sum(t => t.Bytes);
-        string? selected = _top.SelectedItems.Count > 0 ? (string)_top.SelectedItems[0].Tag! : null;
+        var lastMin = _engine.AppTotals(now - 1, now + 1);
+        var ops = _engine.AppWriteOpsTotals(from, now + 1);
+        var avg7d = showBaseline ? _engine.AppSevenDayDailyAverage(now) : new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+
+        long all = 0;
+        var rows = new List<TopRowData>();
+        foreach (var (app, t) in totals)
+        {
+            long bytes = diskFilter is int df ? t.PerDisk.GetValueOrDefault(df) : t.Bytes;
+            if (bytes <= 0) continue;
+            all += bytes;
+        }
+        foreach (var (app, t) in totals)
+        {
+            long bytes = diskFilter is int df ? t.PerDisk.GetValueOrDefault(df) : t.Bytes;
+            if (bytes <= 0) continue;
+            var info = _engine.AppInfo(app);
+            string program = info is null ? "" : (info.Product is null ? "" : info.Product + " — ") + string.Join("; ", info.Paths.Take(2));
+            if (filterText.Length > 0 && !app.Contains(filterText, StringComparison.OrdinalIgnoreCase) && !program.Contains(filterText, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            double share = all > 0 ? bytes * 100.0 / all : 0;
+            double bps = lastMin.TryGetValue(app, out var lm) ? (diskFilter is int df2 ? lm.PerDisk.GetValueOrDefault(df2) : lm.Bytes) / 120.0 : 0;
+            double? vsAvg = null;
+            if (showBaseline && avg7d.TryGetValue(app, out double baseDay) && baseDay >= Units.MB)
+            {
+                double expected = _topToday.Checked ? baseDay * Math.Max(windowMinutes / 1440.0, 1.0 / 24.0) : baseDay;
+                if (expected > 0) vsAvg = (bytes - expected) * 100.0 / expected;
+            }
+            long opCount = ops.GetValueOrDefault(app);
+            long avgWrite = opCount > 0 ? bytes / opCount : 0;
+
+            string driveText = FormatDriveColumn(app, t, diskFilter);
+            rows.Add(new TopRowData(app, bytes, share, bps, vsAvg, avgWrite, driveText, program, _engine.Settings.IsIgnored(app)));
+        }
+
+        IEnumerable<TopRowData> ordered = _topSortCol switch
+        {
+            0 => _topSortDesc ? rows.OrderByDescending(r => r.App, StringComparer.OrdinalIgnoreCase) : rows.OrderBy(r => r.App, StringComparer.OrdinalIgnoreCase),
+            2 => _topSortDesc ? rows.OrderByDescending(r => r.SharePct) : rows.OrderBy(r => r.SharePct),
+            3 => _topSortDesc ? rows.OrderByDescending(r => r.LastMinBps) : rows.OrderBy(r => r.LastMinBps),
+            4 => _topSortDesc ? rows.OrderByDescending(r => r.VsAvgPct ?? double.MinValue) : rows.OrderBy(r => r.VsAvgPct ?? double.MaxValue),
+            5 => _topSortDesc ? rows.OrderByDescending(r => r.AvgWriteBytes) : rows.OrderBy(r => r.AvgWriteBytes),
+            6 => _topSortDesc ? rows.OrderByDescending(r => r.DriveText, StringComparer.OrdinalIgnoreCase) : rows.OrderBy(r => r.DriveText, StringComparer.OrdinalIgnoreCase),
+            7 => _topSortDesc ? rows.OrderByDescending(r => r.ProgramText, StringComparer.OrdinalIgnoreCase) : rows.OrderBy(r => r.ProgramText, StringComparer.OrdinalIgnoreCase),
+            _ => _topSortDesc ? rows.OrderByDescending(r => r.Bytes) : rows.OrderBy(r => r.Bytes),
+        };
+
+        string? selected = SelectedTopApp();
         _top.BeginUpdate();
         _top.Items.Clear();
-        foreach (var (app, t) in totals.OrderByDescending(kv => kv.Value.Bytes).Take(200))
+        foreach (var r in ordered.Take(250))
         {
-            var info = _engine.AppInfo(app);
-            string program = info is null ? "" : (info.Product is null ? "" : info.Product + "  ") + string.Join("; ", info.Paths.Take(2));
+            string vsText = r.VsAvgPct is double d ? (d >= 0 ? "+" : "") + d.ToString("0", CultureInfo.InvariantCulture) + "%" : "—";
             var item = new ListViewItem(new[]
             {
-                app, Units.FormatBytes(t.Bytes), all > 0 ? (t.Bytes * 100.0 / all).ToString("0.0", CultureInfo.InvariantCulture) + "%" : "",
-                string.Join(", ", t.PerDisk.OrderByDescending(kv => kv.Value).Select(kv => kv.Key < 0 ? "not known" : _engine.DiskLabel(kv.Key))), program,
-            }) { Tag = app };
-            if (_engine.Settings.IsIgnored(app)) item.ForeColor = SystemColors.GrayText;
+                r.App,
+                Units.FormatBytes(r.Bytes),
+                all > 0 ? r.SharePct.ToString("0.0", CultureInfo.InvariantCulture) + "%" : "",
+                r.LastMinBps >= 100 ? Units.FormatRate(r.LastMinBps) : "—",
+                vsText,
+                r.AvgWriteBytes > 0 ? Units.FormatBytes(r.AvgWriteBytes) : "—",
+                r.DriveText,
+                r.ProgramText,
+            }) { Tag = r.App };
+            if (r.Ignored) item.ForeColor = SystemColors.GrayText;
             _top.Items.Add(item);
-            if (app == selected) item.Selected = true;
+            if (string.Equals(r.App, selected, StringComparison.OrdinalIgnoreCase)) item.Selected = true;
         }
         _top.EndUpdate();
+
         var drives = _engine.DriveTotals(from, now + 1);
-        _topSummary.Text = $"All apps: {Units.FormatBytes(all)}.   Drives received: " +
+        double windowHours = Math.Max(windowMinutes / 60.0, 1.0 / 60.0);
+        string pace = windowHours >= 0.08 && all > 0 ? $" (pace ~{Units.FormatBytes((long)(all / windowHours))}/hr)" : "";
+        string avgNote = "";
+        if (showBaseline)
+        {
+            double totalAvg7d = avg7d.Values.Sum();
+            if (totalAvg7d > 0) avgNote = $"   7d avg: {Units.FormatBytes((long)totalAvg7d)}/day.";
+        }
+        _topSummary.Text = $"All apps: {Units.FormatBytes(all)}{pace}.{avgNote}   Drives received: " +
             (drives.Count == 0 ? "not measured yet" : string.Join(", ", drives.OrderBy(kv => kv.Key).Select(kv => $"{_engine.DiskLabel(kv.Key)} {Units.FormatBytes(kv.Value)}"))) + ".";
+        RefreshTopDetail();
+    }
+
+    private string FormatDriveColumn(string app, AlertRules.AppTotal t, int? diskFilter)
+    {
+        var vols = _engine.VolumesFor(app);
+        if (diskFilter is null && vols.Count > 0)
+        {
+            string volStr = string.Join(", ", vols.Take(3).Select(v => v.Volume));
+            var primaryDisk = t.PerDisk.OrderByDescending(kv => kv.Value).FirstOrDefault();
+            return primaryDisk.Key >= 0 ? $"{volStr} (Disk {primaryDisk.Key})" : volStr;
+        }
+        var disks = diskFilter is int df
+            ? t.PerDisk.Where(kv => kv.Key == df)
+            : t.PerDisk.OrderByDescending(kv => kv.Value);
+        return string.Join(", ", disks.Select(kv => kv.Key < 0 ? "not known" : _engine.DiskLabel(kv.Key)));
+    }
+
+    private void RefreshTopFolders(string filterText)
+    {
+        var folders = _engine.TopFoldersAll(200);
+        long all = folders.Sum(f => f.Bytes);
+        string? selected = _topFolders.SelectedItems.Count > 0 ? _topFolders.SelectedItems[0].Tag as string : null;
+        _topFolders.BeginUpdate();
+        _topFolders.Items.Clear();
+        foreach (var (folder, bytes, topApp) in folders)
+        {
+            if (filterText.Length > 0 && !folder.Contains(filterText, StringComparison.OrdinalIgnoreCase) && !topApp.Contains(filterText, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var item = new ListViewItem(new[]
+            {
+                folder,
+                Units.FormatBytes(bytes),
+                all > 0 ? (bytes * 100.0 / all).ToString("0.0", CultureInfo.InvariantCulture) + "%" : "",
+                topApp,
+            }) { Tag = folder };
+            _topFolders.Items.Add(item);
+            if (string.Equals(folder, selected, StringComparison.OrdinalIgnoreCase)) item.Selected = true;
+        }
+        _topFolders.EndUpdate();
+        _topSummary.Text = folders.Count == 0
+            ? "Top folders (last 24 hours): no folder paths captured yet (available in Exact sensor mode)."
+            : $"Top folders (last 24 hours): {folders.Count} folders totaling {Units.FormatBytes(all)}. Double-click a folder to open it.";
+        _topDetail.Text = "Top folders view shows cumulative bytes written to each folder across all apps over the last 24 hours (exact sensor mode).";
+    }
+
+    private void RefreshTopDetail()
+    {
+        if (_topView.SelectedIndex == 1) return;
+        string? app = SelectedTopApp();
+        if (app is null)
+        {
+            _topDetail.Text = "Select an app above to inspect its program path, top folders, file extensions, drive volumes, and parent processes.";
+            return;
+        }
+        long now = _engine.NowMinute;
+        var info = _engine.AppInfo(app);
+        long last24 = Total(app, now - 1439, now + 1);
+        long ops24 = _engine.AppWriteOpsTotals(now - 1439, now + 1).GetValueOrDefault(app);
+        var avg7d = _engine.AppSevenDayDailyAverage(now);
+        var lines = new List<string>
+        {
+            $"{app}{(info?.Product is { } p ? $"  ({p})" : "")}" +
+            (info?.Paths.Count > 0 ? $"   —   {string.Join("; ", info.Paths.Take(2))}" : ""),
+        };
+
+        var stats = new List<string> { $"Last 24h: {Units.FormatBytes(last24)}" };
+        if (ops24 > 0) stats.Add($"{ops24:N0} writes (avg {Units.FormatBytes(last24 / ops24)}/write)");
+        if (avg7d.TryGetValue(app, out double baseDay) && baseDay > 0) stats.Add($"7d avg: {Units.FormatBytes((long)baseDay)}/day");
+        lines.Add(string.Join("   |   ", stats));
+
+        var vols = _engine.VolumesFor(app);
+        if (vols.Count > 0)
+            lines.Add("Volumes (24h): " + string.Join(", ", vols.Select(v => $"{v.Volume} {Units.FormatBytes(v.Bytes)}")));
+
+        var parents = _engine.ParentsFor(app, 5);
+        if (parents.Count > 0)
+            lines.Add("Spawned by (24h): " + string.Join(", ", parents.Select(x => $"{x.Parent} ({Units.FormatBytes(x.Bytes)})")));
+
+        var exts = _engine.TopExtensionsFor(app, 6);
+        if (exts.Count > 0)
+            lines.Add("Top extensions (24h): " + string.Join(", ", exts.Select(x => $"{x.Extension} ({Units.FormatBytes(x.Bytes)})")));
+
+        var folders = _engine.TopFoldersFor(app, 5);
+        if (folders.Count > 0)
+        {
+            long fTotal = Math.Max(last24, folders.Sum(f => f.Bytes));
+            lines.Add("Top folders (24h):");
+            foreach (var (folder, bytes) in folders)
+            {
+                string pct = fTotal > 0 ? $" ({bytes * 100.0 / fTotal:0.0}%)" : "";
+                lines.Add($"    {Units.FormatBytes(bytes),9}{pct,-8}  {folder}");
+            }
+        }
+        _topDetail.Text = string.Join("\r\n", lines);
     }
 
     private void RefreshAppHistory()
@@ -272,14 +643,41 @@ internal sealed class MainForm : Form
 
         var info = _engine.AppInfo(app);
         var s = _engine.Settings;
+        long last24 = Total(app, now - 1439, now + 1);
+        long ops24 = _engine.AppWriteOpsTotals(now - 1439, now + 1).GetValueOrDefault(app);
+        var avg7d = _engine.AppSevenDayDailyAverage(now);
         var lines = new List<string>
         {
             $"{app}{(info?.Product is { } p ? "  (" + p + ")" : "")}",
-            $"Last hour: {Units.FormatBytes(Total(app, now - 59, now + 1))}    Last 24 hours: {Units.FormatBytes(Total(app, now - 1439, now + 1))}    Last 7 days: {Units.FormatBytes(Total(app, now - 7 * 1440 + 1, now + 1))}",
-            "",
-            "Programs seen: " + (info is null || info.Paths.Count == 0 ? "(no full path known)" : string.Join("\r\n    ", info.Paths.Prepend(""))),
+            $"Last hour: {Units.FormatBytes(Total(app, now - 59, now + 1))}    Last 24 hours: {Units.FormatBytes(last24)}    Last 7 days: {Units.FormatBytes(Total(app, now - 7 * 1440 + 1, now + 1))}" +
+                (avg7d.TryGetValue(app, out double bd) && bd > 0 ? $"    7d avg/day: {Units.FormatBytes((long)bd)}" : ""),
         };
-        if (_engine.TopFolderFor(app) is { } folder) lines.Add("Busiest folder (last 24 hours): " + folder);
+        if (ops24 > 0)
+            lines.Add($"Write pattern (last 24h): {ops24:N0} write ops, average {Units.FormatBytes(last24 / ops24)} per write");
+        lines.Add("");
+        lines.Add("Programs seen: " + (info is null || info.Paths.Count == 0 ? "(no full path known)" : string.Join("\r\n    ", info.Paths.Prepend(""))));
+
+        var vols = _engine.VolumesFor(app);
+        if (vols.Count > 0)
+            lines.Add("Volumes (last 24h): " + string.Join(", ", vols.Select(v => $"{v.Volume} {Units.FormatBytes(v.Bytes)}")));
+        var parents = _engine.ParentsFor(app, 5);
+        if (parents.Count > 0)
+            lines.Add("Spawned by (last 24h): " + string.Join(", ", parents.Select(x => $"{x.Parent} ({Units.FormatBytes(x.Bytes)})")));
+        var exts = _engine.TopExtensionsFor(app, 6);
+        if (exts.Count > 0)
+            lines.Add("Top extensions (last 24h): " + string.Join(", ", exts.Select(x => $"{x.Extension} ({Units.FormatBytes(x.Bytes)})")));
+
+        var folders = _engine.TopFoldersFor(app, 8);
+        if (folders.Count > 0)
+        {
+            long fTotal = Math.Max(last24, folders.Sum(x => x.Bytes));
+            lines.Add("Top folders (last 24 hours):");
+            foreach (var (folder, bytes) in folders)
+            {
+                string pct = fTotal > 0 ? $" ({bytes * 100.0 / fTotal:0.0}%)" : "";
+                lines.Add($"    {Units.FormatBytes(bytes),9}{pct,-8}  {folder}");
+            }
+        }
         lines.Add("");
         lines.Add(s.IsIgnored(app) ? "Alerts: off for this app (it is on the ignore list)."
             : $"Alert limits: {Describe(lim.HourBytes)} per hour, {Describe(lim.DayBytes)} per day, " +
@@ -294,10 +692,10 @@ internal sealed class MainForm : Form
     private void RefreshDrives()
     {
         long now = _engine.NowMinute;
-        long todayStart = MinuteClock.LocalDayStart(MinuteClock.LocalDay(now, _engine.Zone), _engine.Zone);
+        var todayDate = MinuteClock.LocalDay(now, _engine.Zone);
+        long todayStart = MinuteClock.LocalDayStart(todayDate, _engine.Zone);
         var lastMinute = _engine.DriveTotals(now - 1, now);
         var today = _engine.DriveTotals(todayStart, now + 1);
-        var week = _engine.DriveTotals(now - 7 * 1440 + 1, now + 1);
         var health = _engine.Health.ToDictionary(h => h.Health.Disk, h => h.Health);
         int? selected = _drives.SelectedItems.Count > 0 ? (int)_drives.SelectedItems[0].Tag! : null;
         _drives.BeginUpdate();
@@ -305,13 +703,21 @@ internal sealed class MainForm : Form
         foreach (var d in _engine.Disks)
         {
             health.TryGetValue(d.Number, out var h);
+            var daySeries7 = _engine.DaySeries(UsageStore.SeriesFilter.ForDrive(d.Number), todayDate.AddDays(-7), 7);
+            int activeDays7 = daySeries7.Count(v => v > 0);
+            double avg7 = activeDays7 > 0 ? (double)daySeries7.Sum() / activeDays7 : today.GetValueOrDefault(d.Number);
             var item = new ListViewItem(new[]
             {
                 d.Label, d.Model, $"{d.BusType} {(d.IsSsd == true ? "SSD" : d.IsSsd == false ? "HDD" : "")}".Trim(),
-                Units.FormatRate(lastMinute.GetValueOrDefault(d.Number) / 60.0), Units.FormatBytes(today.GetValueOrDefault(d.Number)),
-                Units.FormatBytes(week.GetValueOrDefault(d.Number)),
+                Units.FormatRate(lastMinute.GetValueOrDefault(d.Number) / 60.0),
+                Units.FormatBytes(today.GetValueOrDefault(d.Number)),
+                avg7 > 0 ? Units.FormatBytes((long)avg7) : "—",
                 h is null ? "not available" : Units.FormatBytes(h.DataUnitsWrittenBytes),
-                h is null ? "" : h.PercentUsed + "%", h is null ? "" : h.PowerOnHours.ToString("N0", CultureInfo.InvariantCulture),
+                h is null ? "—" : Units.FormatBytes(h.DataUnitsReadBytes),
+                h is null ? "" : h.PercentUsed + "%",
+                h is null ? "" : h.AvailableSparePercent + "%",
+                h?.TemperatureCelsius is int tc ? $"{tc}°C" : "",
+                h is null ? "" : h.PowerOnHours.ToString("N0", CultureInfo.InvariantCulture),
             }) { Tag = d.Number };
             _drives.Items.Add(item);
             if (d.Number == selected) item.Selected = true;
@@ -332,13 +738,55 @@ internal sealed class MainForm : Form
         long limit = Units.GigabytesToBytes(_engine.Settings.DriveDayLimitGB);
         _driveChart.SetData(values, labels, limit, limit > 0 ? $"daily drive limit {Units.FormatBytes(limit)}" : null);
 
+        var lines = new List<string>();
+        var currentHealth = _engine.Health.FirstOrDefault(h => h.Health.Disk == disk).Health;
+
+        // Wear & pace projections from 7-day / 30-day history.
+        var past7 = values.Skip(22).Take(7).ToArray();
+        int days7 = past7.Count(v => v > 0);
+        double avg7 = days7 > 0 ? (double)past7.Sum() / days7 : values[^1];
+        int days30 = values.Count(v => v > 0);
+        double avg30 = days30 > 0 ? (double)values.Sum() / days30 : 0;
+
+        if (currentHealth is not null)
+        {
+            lines.Add("NVMe SMART Health Summary:");
+            lines.Add($"  Temperature: {(currentHealth.TemperatureCelsius is int tc ? $"{tc} °C" : "n/a")}    " +
+                      $"Available spare: {currentHealth.AvailableSparePercent}%" +
+                      (currentHealth.AvailableSpareThresholdPercent > 0 ? $" (threshold {currentHealth.AvailableSpareThresholdPercent}%)" : ""));
+            lines.Add($"  Critical warnings: {NvmeHealthLog.DescribeCriticalWarning(currentHealth.CriticalWarning)}");
+            lines.Add($"  Lifetime written: {Units.FormatBytes(currentHealth.DataUnitsWrittenBytes)}    " +
+                      $"Lifetime read: {Units.FormatBytes(currentHealth.DataUnitsReadBytes)}");
+            if (currentHealth.HostWriteCommands > 0)
+            {
+                long avgCmd = currentHealth.DataUnitsWrittenBytes / currentHealth.HostWriteCommands;
+                lines.Add($"  Host write commands: {currentHealth.HostWriteCommands:N0} (lifetime avg {Units.FormatBytes(avgCmd)}/cmd)");
+            }
+            lines.Add($"  Unsafe shutdowns: {currentHealth.UnsafeShutdowns:N0}    Media errors: {currentHealth.MediaErrors:N0}");
+            lines.Add("");
+        }
+
+        if (avg7 > 0 || avg30 > 0)
+        {
+            double pace = avg7 > 0 ? avg7 : avg30;
+            lines.Add("Write Pace & Endurance Projection:");
+            if (avg7 > 0) lines.Add($"  7-day daily avg: {Units.FormatBytes((long)avg7)}/day    Projected 1-year: {Units.FormatBytes(NvmeHealthLog.ProjectedYearlyBytes(avg7))}");
+            if (avg30 > 0) lines.Add($"  30-day daily avg: {Units.FormatBytes((long)avg30)}/day");
+            if (currentHealth is not null && NvmeHealthLog.EstimatedYearsRemaining(currentHealth, pace) is double yrs)
+                lines.Add($"  Estimated rated life left at current pace: {(yrs > 50 ? ">50 years" : $"{yrs:0.1} years")} ({100 - currentHealth.PercentUsed}% remaining)");
+            lines.Add("");
+        }
+
         var history = _engine.HealthHistory().Where(e => e.Health.Disk == disk).ToList();
-        var lines = new List<string> { "Lifetime writes reported by the SSD (TBW over time):", "" };
+        lines.Add("Lifetime writes reported by the SSD (TBW over time):");
         if (history.Count == 0)
             lines.Add(_engine.Status.Problems.FirstOrDefault(p => p.StartsWith("SSD lifetime", StringComparison.Ordinal)) ?? "No readings yet.");
         // One line per day: the last reading of each day.
         foreach (var e in history.GroupBy(e => TimeZoneInfo.ConvertTimeFromUtc(e.Health.ReadUtc, _engine.Zone).Date).Select(g => g.Last()).Reverse().Take(120))
-            lines.Add($"{TimeZoneInfo.ConvertTimeFromUtc(e.Health.ReadUtc, _engine.Zone):yyyy-MM-dd}   {Units.FormatBytes(e.Health.DataUnitsWrittenBytes)} written   {e.Health.PercentUsed}% used");
+        {
+            string temp = e.Health.TemperatureCelsius is int tc ? $"   {tc}°C" : "";
+            lines.Add($"{TimeZoneInfo.ConvertTimeFromUtc(e.Health.ReadUtc, _engine.Zone):yyyy-MM-dd}   {Units.FormatBytes(e.Health.DataUnitsWrittenBytes)} written   {e.Health.PercentUsed}% used{temp}");
+        }
         _driveHistory.Text = string.Join("\r\n", lines);
     }
 
@@ -417,10 +865,10 @@ internal sealed class MainForm : Form
         return p;
     }
 
-    private static ListView NewList(params (string Name, int Width)[] columns)
+    private static ListView NewList(params (string Name, int Width, HorizontalAlignment Align)[] columns)
     {
         var lv = new ListView { View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false, Dock = DockStyle.Fill };
-        foreach (var (n, w) in columns) lv.Columns.Add(n, w);
+        foreach (var (n, w, a) in columns) lv.Columns.Add(n, w, a);
         return lv;
     }
 
@@ -433,6 +881,13 @@ internal sealed class MainForm : Form
     private static FlowLayoutPanel Row(params Control[] controls)
     {
         var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 6) };
+        row.Controls.AddRange(controls);
+        return row;
+    }
+
+    private static FlowLayoutPanel WrapRow(params Control[] controls)
+    {
+        var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 4) };
         row.Controls.AddRange(controls);
         return row;
     }

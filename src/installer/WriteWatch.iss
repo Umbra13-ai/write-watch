@@ -1,6 +1,6 @@
 ; Inno Setup 6 script for Write Watch
 #define MyAppName "Write Watch"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.2"
 #define MyAppPublisher "Umbra"
 #define MyAppExeName "WriteWatch.exe"
 ; The task that runs the sensor as SYSTEM from startup. The guide and setup guide name it.
